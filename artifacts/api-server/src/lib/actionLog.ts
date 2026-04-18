@@ -14,12 +14,10 @@ export interface LogEntry {
   positionId?: string;
   triggerPrice?: number;
   triggerSymbol?: string;
+  // Trade entry fields
   symbol?: string;
   amount?: string;
-  side?: string;
   leverageTarget?: number;
-  confirmedLeverage?: number;
-  confirmedMargin?: string;
   positionMode?: string;
 }
 

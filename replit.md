@@ -11,74 +11,86 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 - **Package manager**: pnpm
 - **TypeScript version**: 5.9
 - **API framework**: Express 5
-- **Validation**: Zod (`zod/v4`)
-- **API codegen**: Orval (from OpenAPI spec in `lib/api-spec/openapi.yaml`)
+- **Database**: PostgreSQL + Drizzle ORM
+- **Validation**: Zod (`zod/v4`), `drizzle-zod`
+- **API codegen**: Orval (from OpenAPI spec)
 - **Build**: esbuild (CJS bundle)
 
 ## Key Commands
 
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from OpenAPI spec. **Always fix `lib/api-zod/src/index.ts` after codegen** — orval adds a broken `export * from "./generated/api.schemas"` line; keep only `export * from "./generated/api";`
+- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from OpenAPI spec
+- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
 - `pnpm --filter @workspace/api-server run dev` — run API server locally
+
+See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details.
 
 ## Artifacts
 
-### BTCUSDT Control Panel (`artifacts/kill-switch`)
+### BTCUSDT 81x Control Panel (`artifacts/kill-switch`)
 - **URL**: `/` (root)
-- **Purpose**: Minimal BTCUSDT-only Bitunix futures control panel
+- **Purpose**: Single-market, single-leverage isolated futures execution tool for BTCUSDT at 81x
 - **Tech**: React + Vite, dark monospace cockpit theme, mobile-first
-- **Auth**: Password gate, stored in `localStorage["ks_pw"]`, sent as `x-key` header
-- **Layout** (child-simple, no clutter):
-  1. Header bar — BTCUSDT symbol, confirmed leverage, margin mode, position mode badges
-  2. Status bar — live position count + polling indicator
-  3. Leverage row — 4 large buttons: 67x, 77x, 81x, 85x (active leverage highlighted; shows CONFIRMED after verify)
-  4. Position cards — side badge, qty, entry price, liq price, margin, PnL; ADJUST MARGIN button (only when ISOLATION mode) + CLOSE button per position
-  5. CLOSE ALL POSITIONS button (only when positions exist) — requires one confirmation tap
-  6. Audit log — collapsible, last 30 entries
+- **Features**:
+  - Password screen (localStorage `killswitch_password`)
+  - System state badge: READY / X OPEN / EXECUTING / ERROR
+  - Amount input (QTY in BTC)
+  - OPEN LONG 81x + OPEN SHORT 81x buttons (blocked when position exists)
+  - "CLOSE CURRENT POSITION FIRST" guard when BTCUSDT position is open
+  - Per-position CLOSE button via flash close
+  - CLOSE ALL NOW button with confirmation dialog
+  - Position mode badge (HEDGE / ONE_WAY / UNKNOWN)
+  - Leverage indicator (81x)
+  - Last action timestamp
+  - Collapsible audit log panel (last 5 entries)
+  - Logout
 
 ### API Server (`artifacts/api-server`)
 - **URL**: `/api`
 - **Bitunix base**: `https://fapi.bitunix.com`
-- **Signing** (correct formula per official docs):
-  - `digest = SHA256(nonce + timestamp + apiKey + queryParams + body)`
-  - `sign = SHA256(digest + secretKey)`
-  - GET queryParams: strip all `=` and `&` from the URL query string (e.g. `?symbol=BTCUSDT` → `"symbolBTCUSDT"`)
-  - POST body: compact JSON string
+- **Signing**: SHA256(SHA256(`timestamp + nonce + body + secret`))
 - **Routes**:
-  - `GET /api/state` — leverage, marginMode, positionMode, positions (one call for all UI state)
-  - `POST /api/leverage` — set leverage (67/77/81/85), verify with re-read, return confirmed value
-  - `POST /api/kill` — close ALL positions (cooldown lock, verify + retry, returns CLOSED | STILL_OPEN)
-  - `POST /api/positions/:positionId/close` — flash close single position, verify gone (per-position lock)
-  - `POST /api/positions/:positionId/margin` — adjust isolated position margin (positive = add, negative = reduce); body: { amount, side }
-  - `GET /api/logs` — last 30 audit entries
   - `GET /api/healthz` — health check
-  - `POST /api/trigger/close` — external webhook trigger (INTERNAL_TRIGGER_TOKEN auth, 10s staleness check)
-- **Bitunix client** (`artifacts/api-server/src/lib/bitunix.ts`):
-  - `getLeverageMarginMode(symbol)` — GET `/api/v1/futures/account/get_leverage_margin_mode?symbol=BTCUSDT&marginCoin=USDT`; returns leverage (int), marginMode, positionMode
-  - `setLeverage(symbol, leverage)` — POST `/api/v1/futures/account/change_leverage`; throws on non-zero code
-  - `adjustPositionMargin({ symbol, side, amount })` — POST `/api/v1/futures/account/adjust_position_margin`
-  - `getOpenPositions({ symbol? })` — GET `/api/v1/futures/position/get_pending_positions`; throws on non-zero code; handles nested data shapes
-  - `closeAllPositions(symbol)` — POST `/api/v1/futures/trade/close_all_position`
-  - `flashClosePosition(positionId)` — POST `/api/v1/futures/trade/flash_close_position`
-- **Lock/cooldown** (`artifacts/api-server/src/lib/cooldown.ts`):
+  - `POST /api/trade/long` — set leverage 81 → check no existing BTCUSDT position → place market BUY → log
+  - `POST /api/trade/short` — set leverage 81 → check no existing BTCUSDT position → place market SELL → log
+  - `GET /api/positions` — list open positions + detected positionMode
+  - `POST /api/positions/:positionId/close` — flash close single position (per-position lock)
+  - `POST /api/kill` — close ALL positions (cooldown lock, verify + retry, no blind retries)
+  - `GET /api/logs` — last 50 audit entries
+  - `POST /api/trigger/close` — external trigger endpoint (INTERNAL_TRIGGER_TOKEN auth, 10s staleness check)
+- **Bitunix client** (`lib/bitunix.ts`):
+  - `getPositionMode()` — detects ONE_WAY vs HEDGE, cached 5 min
+  - `setLeverage(symbol, leverage)` — sets leverage, throws on failure
+  - `placeMarketOrder(params)` — includes `tradeSide: "OPEN"` for HEDGE/UNKNOWN mode
+  - `getOpenPositions()` — GET pending positions
+  - `closeAllPositions()`, `flashClosePosition(positionId)`
+- **Lock/cooldown** (`lib/cooldown.ts`):
+  - `trade_entry` lock — 3s window prevents double-tap on entry
   - `__kill__` lock — 3s cooldown on CLOSE ALL
-  - Per-position lock via `position:{id}` key — 1s window prevents duplicate close requests
-
-## Operational Rules — Bitunix as Source of Truth
-- All state comes from Bitunix; never from local cache or button-click assumptions
-- After leverage change: re-read `getLeverageMarginMode` and return confirmed value; UI shows ✓ CONFIRMED {N}x
-- After margin adjust: re-read position and return confirmed margin value
-- After close actions: poll `getOpenPositions` until flat (CLOSE ALL: 8×700ms + optional retry) or positionId gone (flash close: 6×600ms)
-- UI never shows success until Bitunix confirms; shows VERIFYING and STILL_OPEN warnings faithfully
-- Adjust margin is only surfaced when marginMode is ISOLATION
-- All Bitunix API responses are logged at info level (code, msg, path) — check deployment logs to diagnose exchange issues
-- GET signing: query params strip `=` and `&` (e.g. `symbolBTCUSDTmarginCoinUSDT`)
-- POST signing: compact JSON body (no extra spaces)
+  - Per-position lock via `position:{id}` key
 
 ## Environment Variables
-- `BITUNIX_API_KEY` — Bitunix futures API key
+
+- `BITUNIX_API_KEY` — Bitunix futures API key (trade-only, no withdrawals)
 - `BITUNIX_API_SECRET` — Bitunix futures API secret
-- `APP_PASSWORD` — password sent as `x-key` header from UI
+- `APP_PASSWORD` — password sent as `x-key` header by the UI
+- `DEFAULT_SYMBOL` — (optional, default BTCUSDT)
+- `DEFAULT_LEVERAGE` — (optional, default 81)
 - `KILL_COOLDOWN` — (optional, default 3) cooldown seconds between CLOSE ALL calls
-- `INTERNAL_TRIGGER_TOKEN` — (optional) secret for `/api/trigger/close` external webhook
+- `INTERNAL_TRIGGER_TOKEN` — (optional) secret token for `/api/trigger/close` external endpoint
+
+## Operational rules — Bitunix as source of truth
+- All position state comes from Bitunix, never from local cache or button-click assumptions
+- GET /api/positions filters by `symbol=BTCUSDT` and includes the query string in the signing payload (required for GET with query params)
+- Position polling interval: 5s (frontend), burst-invalidated after any action
+- Close All: polls Bitunix up to 8×700ms (~5.6s) before returning. If still open after first round, retries close and polls again. Returns `status: "CLOSED" | "STILL_OPEN"`
+- Flash Close: polls Bitunix up to 6×600ms (~3.6s) for the specific positionId to disappear. Returns `status: "CLOSED" | "STILL_OPEN"`
+- UI shows amber VERIFY warning when backend returns STILL_OPEN — never shows "Closed" without Bitunix confirmation
+- Block new BTCUSDT entries if any BTCUSDT position already exists (returns 409)
+- Set leverage before every entry order; abort if leverage set fails
+- No blind retries: only retry CLOSE ALL if verification confirms positions still open
+- Per-position lock prevents duplicate flash-close requests within 1 second
+- All secrets stay server-side only — never exposed to browser
+- Position mode detected lazily and cached; includes tradeSide: "OPEN" in hedge and unknown modes
+- Position fields exposed: positionId, symbol, side, qty, marginMode, positionMode, leverage, entryPrice, markPrice, liqPrice, unrealisedPnl

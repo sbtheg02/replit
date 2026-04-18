@@ -1,84 +1,185 @@
-openapi: "3.0.3"
+openapi: 3.1.0
 info:
-  title: Bitunix Kill Switch API
-  version: "2.0.0"
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: API specification
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: trade
+    description: Trade entry operations (BTCUSDT 81x only)
+  - name: killswitch
+    description: Kill switch and position management operations
 paths:
-  /api/state:
+  /healthz:
     get:
-      operationId: getState
-      summary: Current leverage, margin mode, and open positions
-      security:
-        - AppKey: []
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      description: Returns server health status
       responses:
         "200":
-          description: Live Bitunix state
+          description: Healthy
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StateResult"
-        "403":
-          $ref: "#/components/responses/Unauthorized"
-        "500":
-          $ref: "#/components/responses/Error"
-
-  /api/leverage:
+                $ref: "#/components/schemas/HealthStatus"
+  /trade/long:
     post:
-      operationId: setLeverage
-      summary: Set leverage (67x, 77x, 81x, or 85x), verify against Bitunix
+      operationId: tradeLong
+      tags: [trade]
+      summary: Open BTCUSDT long at market with 81x leverage
+      description: Checks for existing BTCUSDT position, sets leverage to 81, submits market BUY order. Returns 409 if a position already exists.
       security:
-        - AppKey: []
+        - ApiKeyAuth: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                leverage:
-                  type: number
-                  enum: [67, 77, 81, 85]
-              required:
-                - leverage
+              $ref: "#/components/schemas/TradeBody"
       responses:
         "200":
-          description: Leverage set and confirmed
+          description: Order submitted successfully
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LeverageResult"
+                $ref: "#/components/schemas/TradeResult"
         "400":
-          $ref: "#/components/responses/Error"
+          description: Invalid amount
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
         "403":
-          $ref: "#/components/responses/Unauthorized"
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "409":
+          description: Position already exists or trade lock active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
         "500":
-          $ref: "#/components/responses/Error"
-
-  /api/kill:
+          description: Exchange error or leverage set failure
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /trade/short:
     post:
-      operationId: closeAll
-      summary: Close all BTCUSDT positions, verify flat
+      operationId: tradeShort
+      tags: [trade]
+      summary: Open BTCUSDT short at market with 81x leverage
+      description: Checks for existing BTCUSDT position, sets leverage to 81, submits market SELL order. Returns 409 if a position already exists.
       security:
-        - AppKey: []
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TradeBody"
       responses:
         "200":
-          description: Close all result
+          description: Order submitted successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TradeResult"
+        "400":
+          description: Invalid amount
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "409":
+          description: Position already exists or trade lock active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "500":
+          description: Exchange error or leverage set failure
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /kill:
+    post:
+      operationId: killAll
+      tags: [killswitch]
+      summary: Close all open positions
+      description: Immediately closes all open futures positions on Bitunix with retry and verification
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: All positions closed
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/KillResult"
         "403":
-          $ref: "#/components/responses/Unauthorized"
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
         "409":
-          $ref: "#/components/responses/Error"
+          description: Kill lock active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
         "500":
-          $ref: "#/components/responses/Error"
-
-  /api/positions/{positionId}/close:
+          description: Exchange error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /positions:
+    get:
+      operationId: getPositions
+      tags: [killswitch]
+      summary: Get open positions
+      description: Returns all currently open futures positions on Bitunix, including detected position mode
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Current open positions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PositionsResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /positions/{positionId}/close:
     post:
       operationId: closePosition
-      summary: Flash close single position, verify gone
+      tags: [killswitch]
+      summary: Flash close a single position
+      description: Closes one specific position by positionId using flash_close_position
       security:
-        - AppKey: []
+        - ApiKeyAuth: []
       parameters:
         - name: positionId
           in: path
@@ -87,111 +188,160 @@ paths:
             type: string
       responses:
         "200":
-          description: Close result
+          description: Position closed
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ClosePositionResult"
         "403":
-          $ref: "#/components/responses/Unauthorized"
-        "409":
-          $ref: "#/components/responses/Error"
-        "500":
-          $ref: "#/components/responses/Error"
-
-  /api/positions/{positionId}/margin:
-    post:
-      operationId: adjustMargin
-      summary: Adjust isolated position margin (positive = add, negative = reduce)
-      security:
-        - AppKey: []
-      parameters:
-        - name: positionId
-          in: path
-          required: true
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                amount:
-                  type: string
-                  description: Positive to add, negative to reduce (e.g. "-100")
-                side:
-                  type: string
-                  description: LONG or SHORT
-              required:
-                - amount
-                - side
-      responses:
-        "200":
-          description: Margin adjusted and verified
+          description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MarginResult"
-        "400":
-          $ref: "#/components/responses/Error"
-        "403":
-          $ref: "#/components/responses/Unauthorized"
+                $ref: "#/components/schemas/ErrorResult"
+        "409":
+          description: Position lock active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
         "500":
-          $ref: "#/components/responses/Error"
-
-  /api/logs:
+          description: Exchange error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /logs:
     get:
       operationId: getLogs
-      summary: Recent audit log entries
+      tags: [killswitch]
+      summary: Get kill switch action logs
+      description: Returns the last 50 kill switch action log entries
       security:
-        - AppKey: []
+        - ApiKeyAuth: []
       responses:
         "200":
           description: Log entries
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  logs:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/LogEntry"
-                required:
-                  - logs
-
+                $ref: "#/components/schemas/LogsResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /trigger/close:
+    post:
+      operationId: triggerClose
+      tags: [killswitch]
+      summary: Authenticated external trigger close
+      description: External trigger endpoint to close all positions, authenticated by INTERNAL_TRIGGER_TOKEN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TriggerCloseBody"
+      responses:
+        "200":
+          description: Trigger accepted and executed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KillResult"
+        "400":
+          description: Stale or invalid trigger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "409":
+          description: Kill lock active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
 components:
   securitySchemes:
-    AppKey:
+    ApiKeyAuth:
       type: apiKey
       in: header
       name: x-key
-
-  responses:
-    Unauthorized:
-      description: Not authenticated
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorBody"
-    Error:
-      description: Error
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorBody"
-
   schemas:
-    ErrorBody:
+    HealthStatus:
       type: object
       properties:
-        error:
+        status:
           type: string
       required:
-        - error
-
+        - status
+    TradeBody:
+      type: object
+      description: Trade entry request body
+      properties:
+        amount:
+          type: string
+          description: Order quantity in base coin (BTC). Example "0.001".
+      required:
+        - amount
+    TradeResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        orderId:
+          type: string
+        symbol:
+          type: string
+        side:
+          type: string
+        durationMs:
+          type: number
+      required:
+        - ok
+        - symbol
+        - side
+        - durationMs
+    KillResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        status:
+          type: string
+          description: "CLOSED if Bitunix confirmed flat, STILL_OPEN if positions remain after polling"
+        remaining:
+          type: number
+        durationMs:
+          type: number
+      required:
+        - ok
+        - remaining
+        - durationMs
+    ClosePositionResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        status:
+          type: string
+          description: "CLOSED if Bitunix confirmed position gone, STILL_OPEN if it remains after polling"
+        positionId:
+          type: string
+        durationMs:
+          type: number
+      required:
+        - ok
+        - positionId
+        - durationMs
     Position:
       type: object
       properties:
@@ -203,132 +353,50 @@ components:
           type: string
         qty:
           type: string
+          description: Order quantity in base coin (BTC)
+        size:
+          type: string
         marginMode:
           type: string
-          description: ISOLATION or CROSS
+          description: "ISOLATED or CROSS"
         positionMode:
           type: string
-          description: ONE_WAY or HEDGE
+          description: "ONE_WAY or HEDGE per position"
         leverage:
           type: string
         entryPrice:
           type: string
         liqPrice:
           type: string
+          description: Liquidation price
         unrealisedPnl:
           type: string
+          description: Unrealized PnL (maps to Bitunix unrealizedPNL)
         margin:
           type: string
+          description: Allocated margin amount
         realizedPNL:
           type: string
       required:
         - positionId
         - symbol
         - side
-        - qty
         - unrealisedPnl
-
-    StateResult:
+    PositionsResult:
       type: object
       properties:
-        symbol:
-          type: string
-        leverage:
-          type: number
-          nullable: true
-        marginMode:
-          type: string
-          nullable: true
-        positionMode:
-          type: string
-          nullable: true
         positions:
           type: array
           items:
             $ref: "#/components/schemas/Position"
         count:
           type: number
+        positionMode:
+          type: string
+          description: Detected account position mode (ONE_WAY, HEDGE, or UNKNOWN)
       required:
-        - symbol
         - positions
         - count
-
-    LeverageResult:
-      type: object
-      properties:
-        ok:
-          type: boolean
-        requested:
-          type: number
-        confirmed:
-          type: number
-          nullable: true
-        durationMs:
-          type: number
-      required:
-        - ok
-        - requested
-        - durationMs
-
-    KillResult:
-      type: object
-      properties:
-        ok:
-          type: boolean
-        status:
-          type: string
-          enum: [CLOSED, STILL_OPEN]
-        remaining:
-          type: number
-        durationMs:
-          type: number
-      required:
-        - ok
-        - status
-        - remaining
-        - durationMs
-
-    ClosePositionResult:
-      type: object
-      properties:
-        ok:
-          type: boolean
-        status:
-          type: string
-          enum: [CLOSED, STILL_OPEN]
-        positionId:
-          type: string
-        durationMs:
-          type: number
-      required:
-        - ok
-        - status
-        - positionId
-        - durationMs
-
-    MarginResult:
-      type: object
-      properties:
-        ok:
-          type: boolean
-        positionId:
-          type: string
-        amount:
-          type: string
-        side:
-          type: string
-        confirmedMargin:
-          type: string
-          nullable: true
-        durationMs:
-          type: number
-      required:
-        - ok
-        - positionId
-        - amount
-        - side
-        - durationMs
-
     LogEntry:
       type: object
       properties:
@@ -340,8 +408,10 @@ components:
           type: string
         status:
           type: string
-        symbol:
+        exchangeEndpoint:
           type: string
+        remaining:
+          type: number
         durationMs:
           type: number
         error:
@@ -350,11 +420,45 @@ components:
           type: string
         positionId:
           type: string
+        symbol:
+          type: string
         amount:
           type: string
         leverageTarget:
           type: number
-        confirmedLeverage:
+        positionMode:
+          type: string
+      required:
+        - ts
+        - action
+        - status
+    LogsResult:
+      type: object
+      properties:
+        logs:
+          type: array
+          items:
+            $ref: "#/components/schemas/LogEntry"
+      required:
+        - logs
+    TriggerCloseBody:
+      type: object
+      properties:
+        token:
+          type: string
+        symbol:
+          type: string
+        price:
           type: number
-        remaining:
+        triggeredAt:
           type: number
+      required:
+        - token
+        - triggeredAt
+    ErrorResult:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
