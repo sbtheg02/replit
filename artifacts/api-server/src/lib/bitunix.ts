@@ -393,6 +393,59 @@ export async function getTickerPrices(symbols: string[]): Promise<Record<string,
 }
 
 // ---------------------------------------------------------------------------
+// K-line (candlestick) data
+// ---------------------------------------------------------------------------
+
+export interface KlineBar {
+  ts: number;    // candle open-time ms
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  vol: number;
+}
+
+export async function getKlines(
+  symbol: string,
+  interval: string,
+  limit = 20,
+): Promise<KlineBar[]> {
+  const url =
+    `https://fapi.bitunix.com/api/v1/futures/market/kline` +
+    `?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+  const json = (await res.json()) as { code?: number; data?: unknown };
+  if (json.code !== 0 || !Array.isArray(json.data)) {
+    logger.warn({ symbol, interval, code: json.code }, "getKlines: unexpected response");
+    return [];
+  }
+
+  return (json.data as Record<string, unknown>[])
+    .map((item): KlineBar => {
+      if (Array.isArray(item)) {
+        // Possible array format: [ts, open, high, low, close, vol]
+        return {
+          ts: Number(item[0]),
+          open: Number(item[1]),
+          high: Number(item[2]),
+          low: Number(item[3]),
+          close: Number(item[4]),
+          vol: Number(item[5] ?? 0),
+        };
+      }
+      return {
+        ts: Number(item["ts"] ?? item["time"] ?? item["timestamp"] ?? item["openTime"] ?? 0),
+        open: Number(item["open"] ?? item["o"] ?? 0),
+        high: Number(item["high"] ?? item["h"] ?? 0),
+        low: Number(item["low"] ?? item["l"] ?? 0),
+        close: Number(item["close"] ?? item["c"] ?? 0),
+        vol: Number(item["vol"] ?? item["volume"] ?? item["v"] ?? 0),
+      };
+    })
+    .filter((b) => b.ts > 0 && b.high > 0 && b.high >= b.low);
+}
+
+// ---------------------------------------------------------------------------
 // Leverage setter
 // ---------------------------------------------------------------------------
 

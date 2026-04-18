@@ -18,6 +18,7 @@ import {
   getLeverageMarginMode,
   getTickerPrice,
   getTickerPrices,
+  getKlines,
 } from "../lib/bitunix.js";
 import { logEvent, readLogs } from "../lib/actionLog.js";
 
@@ -357,6 +358,21 @@ router.get("/prices", async (req, res) => {
   try {
     const prices = await getTickerPrices(symbols);
     res.json(prices);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: message });
+  }
+});
+
+// GET /klines?symbol=BTCUSDT&interval=3min&limit=20 — candlestick bars
+router.get("/klines", async (req, res) => {
+  if (!requireAppKey(req, res)) return;
+  const symbol = resolveSymbol(req.query["symbol"]);
+  const interval = String(req.query["interval"] ?? "3min");
+  const limit = Math.min(100, Math.max(5, parseInt(String(req.query["limit"] ?? "20"), 10)));
+  try {
+    const bars = await getKlines(symbol, interval, limit);
+    res.json(bars);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });

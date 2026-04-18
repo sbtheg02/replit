@@ -94,3 +94,22 @@ See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and pa
 - All secrets stay server-side only — never exposed to browser
 - Position mode detected lazily and cached; includes tradeSide: "OPEN" in hedge and unknown modes
 - Position fields exposed: positionId, symbol, side, qty, marginMode, positionMode, leverage, entryPrice, markPrice, liqPrice, unrealisedPnl
+
+## Chart feature
+- Backend: `GET /api/klines?symbol=&interval=&limit=` proxies Bitunix `GET /api/v1/futures/market/kline`
+- Supported intervals: `3min`, `1h`, `2h`, `6h` (Bitunix native intervals)
+- Frontend: `useKlines` hook polls every 5s; `CandleChart` renders Heikin Ashi SVG candles
+- Heikin Ashi: green = up, red = down, yellow = forming (last candle of fetch)
+- 1h countdown ticker updates every second, computed from `Math.ceil(now / 3_600_000) * 3_600_000 - now`
+
+## UI layout order (post-redesign)
+1. Header: title + WS dot + refresh + exit
+2. Favorites bar (collapsible PAIRS toggle)
+3. Position card: when OPEN shows PnL hero → entry | mark → margin | leverage → size | liq; when FLAT shows live price + available/equity
+4. Chart: interval tabs (3min/1h/2h/6h), 1h countdown, Heikin Ashi candles (last 10)
+5. Leverage selector (4 buttons: 71×/77×/81×/85×)
+6. Qty input (label auto-shows base asset: BTC, ETH, etc.)
+7. LONG / SHORT buttons
+8. CLOSE ALL (red)
+9. Account (collapsible)
+10. Audit log (collapsible)

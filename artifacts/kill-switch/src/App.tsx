@@ -216,6 +216,158 @@ function useMarketPrice(symbol: string, token: string, restFallbackMs = 3500): {
   return { price, connected };
 }
 
+// ─── K-line / Heikin Ashi ─────────────────────────────────────────────────────
+
+interface KlineBar {
+  ts: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  vol: number;
+}
+
+const KLINE_INTERVALS = ["3min", "1h", "2h", "6h"] as const;
+type KlineInterval = (typeof KLINE_INTERVALS)[number];
+
+function computeHeikinAshi(bars: KlineBar[]): KlineBar[] {
+  const ha: KlineBar[] = [];
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    const haClose = (b.open + b.high + b.low + b.close) / 4;
+    const haOpen =
+      i === 0
+        ? (b.open + b.close) / 2
+        : (ha[i - 1].open + ha[i - 1].close) / 2;
+    ha.push({
+      ts: b.ts,
+      open: haOpen,
+      high: Math.max(b.high, haOpen, haClose),
+      low: Math.min(b.low, haOpen, haClose),
+      close: haClose,
+      vol: b.vol,
+    });
+  }
+  return ha;
+}
+
+function useKlines(symbol: string, interval: KlineInterval, token: string, limit = 20): KlineBar[] {
+  const [bars, setBars] = useState<KlineBar[]>([]);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    setBars([]);
+
+    const load = async () => {
+      if (!token || !mountedRef.current) return;
+      try {
+        const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+        const res = await fetch(
+          `${BASE}/api/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
+          { headers: { "x-key": token } },
+        );
+        if (!res.ok) return;
+        const data = await res.json() as KlineBar[];
+        if (mountedRef.current && Array.isArray(data)) setBars(data);
+      } catch { /* ignore */ }
+    };
+
+    void load();
+    const id = setInterval(load, 5000);
+    return () => {
+      mountedRef.current = false;
+      clearInterval(id);
+    };
+  }, [symbol, interval, token, limit]);
+
+  return bars;
+}
+
+function use1hCountdown(): string {
+  const [text, setText] = useState("");
+  useEffect(() => {
+    const tick = () => {
+      const now = Date.now();
+      const next = Math.ceil(now / 3_600_000) * 3_600_000;
+      const rem = next - now;
+      const m = Math.floor(rem / 60_000);
+      const s = Math.floor((rem % 60_000) / 1000);
+      setText(`${m}m ${String(s).padStart(2, "0")}s`);
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+  return text;
+}
+
+function CandleChart({ bars }: { bars: KlineBar[] }) {
+  if (bars.length < 3) {
+    return (
+      <div className="h-28 flex items-center justify-center text-[#333] text-[10px] tracking-widest">
+        LOADING CANDLES…
+      </div>
+    );
+  }
+
+  const ha = computeHeikinAshi(bars);
+  const visible = ha.slice(-10);
+  const n = visible.length;
+
+  const W = 300;
+  const H = 104;
+  const padY = 8;
+  const slotW = Math.floor(W / n);
+  const candleW = Math.max(6, slotW - 4);
+  const padX = Math.floor((W - n * slotW) / 2);
+
+  const allPrices = visible.flatMap((b) => [b.high, b.low]);
+  const priceMin = Math.min(...allPrices);
+  const priceMax = Math.max(...allPrices);
+  const priceRange = priceMax - priceMin || 1;
+
+  const toY = (p: number) =>
+    padY + (1 - (p - priceMin) / priceRange) * (H - 2 * padY);
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="w-full"
+      style={{ height: 108 }}
+      preserveAspectRatio="none"
+    >
+      {visible.map((bar, i) => {
+        const isActive = i === n - 1;
+        const isUp = bar.close >= bar.open;
+        const color = isActive ? "#eab308" : isUp ? "#4ade80" : "#ef4444";
+        const fill = isActive ? "#ca8a04" : isUp ? "#16a34a" : "#dc2626";
+
+        const x = padX + i * slotW + Math.floor((slotW - candleW) / 2);
+        const bodyTop = toY(Math.max(bar.open, bar.close));
+        const bodyBot = toY(Math.min(bar.open, bar.close));
+        const bodyH = Math.max(bodyBot - bodyTop, 1.5);
+        const wickX = x + candleW / 2;
+
+        return (
+          <g key={bar.ts}>
+            <line
+              x1={wickX} y1={toY(bar.high)}
+              x2={wickX} y2={toY(bar.low)}
+              stroke={color} strokeWidth={1}
+            />
+            <rect
+              x={x} y={bodyTop}
+              width={candleW} height={bodyH}
+              fill={fill}
+            />
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 // ─── Password Screen ──────────────────────────────────────────────────────────
 
 function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
@@ -402,7 +554,12 @@ function MainApp() {
   const [logsOpen, setLogsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [favsOpen, setFavsOpen] = useState(true);
+  const [chartInterval, setChartInterval] = useState<KlineInterval>("3min");
   const [marginModal, setMarginModal] = useState<MarginModalState | null>(null);
+
+  // ── Chart data
+  const klineBars = useKlines(selectedSymbol, chartInterval, token, 20);
+  const countdown1h = use1hCountdown();
 
   // ── Data queries
   const {
@@ -595,7 +752,10 @@ function MainApp() {
   const isPnlPos = pnl >= 0;
   const isClosing = pos ? closingIds.has(pos.positionId ?? "") : false;
 
-  // ── Price change color (simple: just show price, no prev tracking needed)
+  // ── Derived helpers
+  const baseAsset = selectedSymbol.replace(/USDT$/, "");
+  const posLev = pos?.leverage ?? (symbolData?.leverage && Number(symbolData.leverage) > 0 ? String(symbolData.leverage) : null);
+  const posMarginMode = pos?.marginMode ?? (symbolData?.marginMode && symbolData.marginMode !== "UNKNOWN" ? symbolData.marginMode : null);
   const priceColor = "text-white";
 
   return (
@@ -682,173 +842,173 @@ function MainApp() {
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col p-4 gap-4 max-w-xl mx-auto w-full pb-10">
+      <main className="flex-1 flex flex-col p-3 gap-3 max-w-xl mx-auto w-full pb-10">
 
-        {/* ── Current Pair Card ─────────────────── */}
-        <div className="border border-[#333] rounded bg-[#111] p-4">
-          {/* Symbol + status row */}
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-lg font-bold tracking-wider text-white">{selectedSymbol}</span>
+        {/* ── POSITION / PAIR CARD ──────────────── */}
+        {/* Symbol + badges */}
+        <div className="border border-[#2a2a2a] rounded bg-[#0f0f0f] p-4">
+          <div className="flex items-center justify-between mb-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-base font-bold tracking-wider text-white">{selectedSymbol}</span>
               {hasPosition ? (
-                <span className={`text-[10px] px-2 py-0.5 rounded font-bold tracking-widest ${isLong ? "bg-[#16a34a]/20 text-[#4ade80] border border-[#16a34a]/50" : "bg-[#dc2626]/20 text-[#f87171] border border-[#dc2626]/50"}`}>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold tracking-widest ${isLong ? "bg-[#16a34a]/20 text-[#4ade80] border border-[#16a34a]/50" : "bg-[#dc2626]/20 text-[#f87171] border border-[#dc2626]/50"}`}>
                   {(pos!.side ?? "").toUpperCase()}
                 </span>
               ) : (
-                <span className="text-[10px] px-2 py-0.5 rounded font-bold tracking-widest text-[#555] border border-[#333]">FLAT</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded font-bold tracking-widest text-[#444] border border-[#2a2a2a]">FLAT</span>
               )}
-              {/* Leverage badge — from position data when open */}
-              {(() => {
-                const lev = pos?.leverage ?? (symbolData?.leverage && Number(symbolData.leverage) > 0 ? symbolData.leverage : null);
-                if (!lev) return null;
-                return <span className="text-[10px] px-1.5 py-0.5 rounded font-bold text-[#aaa] border border-[#333]">{lev}×</span>;
-              })()}
-              {/* Margin mode — from position when open */}
-              {(pos?.marginMode ?? (symbolData?.marginMode && symbolData.marginMode !== "UNKNOWN" ? symbolData.marginMode : null)) && (
-                <span className="text-[10px] text-[#666] tracking-widest border border-[#333] px-1.5 py-0.5 rounded">
-                  {pos?.marginMode ?? symbolData?.marginMode}
-                </span>
-              )}
+              {posLev && <span className="text-[10px] px-1.5 py-0.5 rounded text-[#888] border border-[#222]">{posLev}×</span>}
+              {posMarginMode && <span className="text-[9px] px-1.5 py-0.5 rounded text-[#555] border border-[#1f1f1f]">{posMarginMode}</span>}
             </div>
-            {symbolLoading && !price && (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#444]" />
-            )}
+            {symbolLoading && !price && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#333]" />}
           </div>
 
-          {/* Live price */}
-          <div className="mb-3">
-            <div className={`text-4xl font-bold tracking-tight tabular-nums ${priceColor}`}>
-              {price ? fmtPrice(price) : <span className="text-[#444]">···</span>}
-              <span className="text-sm text-[#555] ml-2 font-normal">USDT</span>
-            </div>
-          </div>
+          {/* POSITION OPEN: PnL hero */}
+          {hasPosition && pos ? (
+            <>
+              <div className="mt-3 mb-1">
+                <div className="text-[9px] text-[#444] tracking-widest mb-0.5">UNREALIZED PNL</div>
+                <div className={`text-4xl font-bold tabular-nums tracking-tight leading-none ${isPnlPos ? "text-[#4ade80]" : "text-[#f87171]"}`}>
+                  {isPnlPos ? "+" : ""}{fmtUsdt(pos.unrealizedPNL)}
+                  <span className="text-base font-normal ml-1.5 text-[#555]">USDT</span>
+                </div>
+              </div>
 
-          {/* Position details (if open) */}
-          {hasPosition && pos && (
-            <div className="border-t border-[#222] pt-3 mt-1 space-y-2">
-              <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-                <div>
-                  <div className="text-[#555] text-[10px] tracking-widest mb-0.5">SIZE</div>
-                  <div className="font-bold">{pos.qty} <span className="text-[#666] font-normal text-xs">{shortSymbol(selectedSymbol)}</span></div>
-                </div>
-                <div className="text-right">
-                  <div className="text-[#555] text-[10px] tracking-widest mb-0.5">UNREALIZED PNL</div>
-                  <div className={`font-bold ${isPnlPos ? "text-[#4ade80]" : "text-[#f87171]"}`}>
-                    {isPnlPos ? "+" : ""}{fmtUsdt(pos.unrealizedPNL)} <span className="text-xs font-normal">USDT</span>
-                  </div>
-                </div>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm border-t border-[#1a1a1a] pt-3 mt-3">
                 {pos.entryPrice && (
                   <div>
-                    <div className="text-[#555] text-[10px] tracking-widest mb-0.5">ENTRY</div>
-                    <div className="text-[#ccc]">{fmtPrice(pos.entryPrice)} <span className="text-[#666] text-xs">USDT</span></div>
+                    <div className="text-[#444] text-[9px] tracking-widest mb-0.5">ENTRY</div>
+                    <div className="text-[#bbb] font-bold tabular-nums">{fmtPrice(pos.entryPrice)}</div>
+                    <div className="text-[9px] text-[#333]">USDT</div>
                   </div>
                 )}
+                <div className="text-right">
+                  <div className="text-[#444] text-[9px] tracking-widest mb-0.5">MARK PRICE</div>
+                  <div className={`font-bold tabular-nums ${priceColor}`}>{price ? fmtPrice(price) : "···"}</div>
+                  <div className="text-[9px] text-[#333]">USDT</div>
+                </div>
                 {pos.margin && (
-                  <div className="text-right">
-                    <div className="text-[#555] text-[10px] tracking-widest mb-0.5">MARGIN</div>
-                    <div className="text-[#ccc]">{fmtUsdt(pos.margin)} <span className="text-[#666] text-xs">USDT</span></div>
+                  <div>
+                    <div className="text-[#444] text-[9px] tracking-widest mb-0.5">MARGIN USED</div>
+                    <div className="text-[#bbb] tabular-nums">{fmtUsdt(pos.margin)}</div>
+                    <div className="text-[9px] text-[#333]">USDT</div>
+                  </div>
+                )}
+                <div className="text-right">
+                  <div className="text-[#444] text-[9px] tracking-widest mb-0.5">LEVERAGE</div>
+                  <div className="text-[#bbb]">{posLev ? `${posLev}×` : "—"}</div>
+                </div>
+                {pos.qty && (
+                  <div>
+                    <div className="text-[#444] text-[9px] tracking-widest mb-0.5">SIZE</div>
+                    <div className="text-[#bbb] tabular-nums">{pos.qty}</div>
+                    <div className="text-[9px] text-[#333]">{baseAsset}</div>
                   </div>
                 )}
                 {pos.liqPrice && (
-                  <div className="col-span-2">
-                    <div className="text-[#555] text-[10px] tracking-widest mb-0.5">LIQ PRICE</div>
-                    <div className="text-amber-400 font-bold">{fmtPrice(pos.liqPrice)} <span className="text-amber-600 text-xs font-normal">USDT</span></div>
+                  <div className="text-right">
+                    <div className="text-[#444] text-[9px] tracking-widest mb-0.5">LIQ PRICE</div>
+                    <div className="text-amber-400 font-bold tabular-nums">{fmtPrice(pos.liqPrice)}</div>
+                    <div className="text-[9px] text-amber-800">USDT</div>
                   </div>
                 )}
               </div>
 
-              {/* Position actions */}
-              <div className="flex gap-2 pt-1">
+              <div className="flex gap-2 mt-3">
                 <button
                   disabled={isClosing || isExecuting}
                   onClick={() => closePosition.mutate({ positionId: pos.positionId ?? "", data: { symbol: selectedSymbol } })}
-                  className="flex-1 h-11 text-sm font-bold tracking-widest border border-[#444] rounded hover:bg-[#2a2a2a] disabled:opacity-50 transition-colors"
+                  className="flex-1 h-10 text-sm font-bold tracking-widest border border-[#444] rounded hover:bg-[#222] disabled:opacity-50 transition-colors"
                 >
                   {isClosing ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : "CLOSE POSITION"}
                 </button>
                 <button
                   disabled={isExecuting}
                   onClick={() => setMarginModal({ positionId: pos.positionId ?? "", symbol: selectedSymbol, side: pos.side ?? "LONG", currentMargin: pos.margin ?? "" })}
-                  className="h-11 px-4 text-xs font-bold tracking-widest border border-[#333] rounded hover:bg-[#1a1a1a] disabled:opacity-40 transition-colors"
+                  className="h-10 px-4 text-xs font-bold tracking-widest border border-[#2a2a2a] rounded hover:bg-[#111] disabled:opacity-40 transition-colors text-[#888]"
                 >
                   MARGIN
                 </button>
               </div>
-            </div>
-          )}
-        </div>
-
-        {/* ── Account Card (collapsible) ─────────── */}
-        <div className="border border-[#333] rounded bg-[#111] overflow-hidden">
-          <button
-            onClick={() => setAccountOpen((v) => !v)}
-            className="w-full px-4 py-3 flex justify-between items-center hover:bg-[#1a1a1a] transition-colors"
-          >
-            <div className="flex items-center gap-3">
-              <span className="text-[10px] font-bold tracking-widest text-[#888]">ACCOUNT · USDT</span>
-              {accountData && (
-                <span className="text-sm font-bold text-white">
-                  {fmtUsdt(accountData.balance)}
-                </span>
-              )}
-            </div>
-            {accountOpen ? <ChevronUp className="w-4 h-4 text-[#555]" /> : <ChevronDown className="w-4 h-4 text-[#555]" />}
-          </button>
-          {accountOpen && accountData && (
-            <div className="px-4 pb-4 grid grid-cols-2 gap-3 border-t border-[#222] pt-3 text-sm">
-              <div>
-                <div className="text-[#555] text-[10px] tracking-widest">AVAILABLE (USDT)</div>
-                <div className="font-bold text-[#4ade80]">{fmtUsdt(accountData.available)}</div>
-              </div>
-              <div className="text-right">
-                <div className="text-[#555] text-[10px] tracking-widest">EQUITY (USDT)</div>
-                <div className="font-bold text-white">{fmtUsdt(accountData.balance)}</div>
-              </div>
-              <div>
-                <div className="text-[#555] text-[10px] tracking-widest">FROZEN (USDT)</div>
-                <div className="text-[#ccc]">{fmtUsdt(accountData.frozen)}</div>
-              </div>
-              <div className="text-right">
-                <div className="text-[#555] text-[10px] tracking-widest">UNREALIZED PNL</div>
-                <div className={parseFloat(accountData.unrealizedPNL ?? "0") >= 0 ? "text-[#4ade80]" : "text-[#f87171]"}>
-                  {parseFloat(accountData.unrealizedPNL ?? "0") >= 0 ? "+" : ""}
-                  {fmtUsdt(accountData.unrealizedPNL)}
+            </>
+          ) : (
+            /* FLAT: live price + account summary */
+            <>
+              <div className="mt-2">
+                <div className={`text-4xl font-bold tracking-tight tabular-nums leading-none ${priceColor}`}>
+                  {price ? fmtPrice(price) : <span className="text-[#2a2a2a]">···</span>}
+                  <span className="text-sm text-[#444] ml-2 font-normal">USDT</span>
                 </div>
               </div>
-              <div className="col-span-2">
-                <div className="text-[#555] text-[10px] tracking-widest">MODE</div>
-                <div className="text-[#888]">{accountData.positionMode}</div>
-              </div>
-            </div>
+              {accountData && (
+                <div className="flex gap-5 mt-3 pt-3 border-t border-[#1a1a1a]">
+                  <div>
+                    <div className="text-[9px] text-[#444] tracking-widest">AVAILABLE</div>
+                    <div className="text-[#4ade80] font-bold tabular-nums">{fmtUsdt(accountData.available)} <span className="text-[9px] text-[#555] font-normal">USDT</span></div>
+                  </div>
+                  <div>
+                    <div className="text-[9px] text-[#444] tracking-widest">EQUITY</div>
+                    <div className="text-white font-bold tabular-nums">{fmtUsdt(accountData.balance)} <span className="text-[9px] text-[#555] font-normal">USDT</span></div>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
 
-        {/* ── Verify Warning ────────────────────── */}
+        {/* ── CHART AREA ────────────────────────── */}
+        <div className="border border-[#1f1f1f] rounded bg-[#090909] overflow-hidden">
+          <div className="flex items-center justify-between px-3 py-2 border-b border-[#141414]">
+            <div className="flex gap-1">
+              {KLINE_INTERVALS.map((iv) => (
+                <button
+                  key={iv}
+                  onClick={() => setChartInterval(iv)}
+                  className={`px-2 py-0.5 text-[10px] font-bold tracking-widest rounded transition-colors ${
+                    chartInterval === iv
+                      ? "bg-white text-black"
+                      : "text-[#444] hover:text-[#888] border border-[#1f1f1f] hover:border-[#333]"
+                  }`}
+                >
+                  {iv}
+                </button>
+              ))}
+            </div>
+            <div className="text-[9px] text-[#333] tabular-nums">
+              1h <span className="text-[#222]">closes in</span> <span className="text-[#555]">{countdown1h}</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 px-3 pt-1.5">
+            <span className="text-[8px] text-[#222] tracking-widest uppercase">Heikin Ashi</span>
+            <span className="flex items-center gap-1 text-[8px] text-[#3a7a3a]"><span className="inline-block w-2 h-1.5 bg-[#16a34a] rounded-sm" />up</span>
+            <span className="flex items-center gap-1 text-[8px] text-[#7a3a3a]"><span className="inline-block w-2 h-1.5 bg-[#dc2626] rounded-sm" />down</span>
+            <span className="flex items-center gap-1 text-[8px] text-[#7a6a00]"><span className="inline-block w-2 h-1.5 bg-yellow-600 rounded-sm" />forming</span>
+          </div>
+          <div className="px-2 pb-2">
+            <CandleChart bars={klineBars} />
+          </div>
+        </div>
+
+        {/* ── Warnings / Errors ─────────────────── */}
         {verifyWarning && (
-          <div className="bg-amber-500/10 border border-amber-500 text-amber-400 p-3 rounded text-xs font-bold flex justify-between items-start gap-2">
+          <div className="bg-amber-500/10 border border-amber-500/50 text-amber-400 p-3 rounded text-xs font-bold flex justify-between items-start gap-2">
             <div className="flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>VERIFY: {verifyWarning}</span>
             </div>
-            <button onClick={() => setVerifyWarning(null)} className="p-1 hover:bg-amber-500/20 rounded shrink-0">
-              <X className="w-4 h-4" />
-            </button>
+            <button onClick={() => setVerifyWarning(null)} className="p-1 hover:bg-amber-500/20 rounded shrink-0"><X className="w-4 h-4" /></button>
           </div>
         )}
-
-        {/* ── Error Banner ──────────────────────── */}
         {lastError && (
           <div className="bg-red-500/10 border border-red-500/30 text-red-500 p-3 rounded text-sm font-bold flex justify-between items-center">
             <span>ERR: {lastError}</span>
-            <button onClick={() => setLastError(null)} className="p-1 hover:bg-red-500/20 rounded">
-              <X className="w-4 h-4" />
-            </button>
+            <button onClick={() => setLastError(null)} className="p-1 hover:bg-red-500/20 rounded"><X className="w-4 h-4" /></button>
           </div>
         )}
 
-        {/* ── Leverage Selection ────────────────── */}
-        <div className="space-y-2">
-          <label className="text-[10px] font-bold tracking-widest text-[#888]">LEVERAGE</label>
+        {/* ── LEVERAGE ──────────────────────────── */}
+        <div className="space-y-1.5">
+          <label className="text-[9px] font-bold tracking-widest text-[#555]">LEVERAGE</label>
           <div className="grid grid-cols-4 gap-2">
             {VALID_LEVERAGES.map((lev) => {
               const isSelected = selectedLeverage === lev;
@@ -858,23 +1018,19 @@ function MainApp() {
                   disabled={isSettingLev || isExecuting}
                   onClick={() => handleSetLeverage(lev)}
                   className={`h-10 text-sm font-bold tracking-wider rounded border transition-colors ${
-                    isSelected
-                      ? "bg-white text-black border-white"
-                      : "bg-transparent text-[#888] border-[#333] hover:border-[#666] hover:text-[#ccc]"
+                    isSelected ? "bg-white text-black border-white" : "bg-transparent text-[#666] border-[#222] hover:border-[#444] hover:text-[#bbb]"
                   } disabled:opacity-40`}
                 >
-                  {isSettingLev && isSelected
-                    ? <Loader2 className="w-3 h-3 animate-spin mx-auto" />
-                    : `${lev}x`}
+                  {isSettingLev && isSelected ? <Loader2 className="w-3 h-3 animate-spin mx-auto" /> : `${lev}×`}
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* ── Qty Input ─────────────────────────── */}
-        <div className="space-y-2">
-          <label className="text-[10px] font-bold tracking-widest text-[#888]">QTY (BTC)</label>
+        {/* ── QTY INPUT ─────────────────────────── */}
+        <div className="space-y-1.5">
+          <label className="text-[9px] font-bold tracking-widest text-[#555]">QTY ({baseAsset})</label>
           <div className="relative">
             <Input
               type="text"
@@ -882,83 +1038,110 @@ function MainApp() {
               placeholder="0.001"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              className="h-16 text-2xl font-mono tracking-widest border-[#333] bg-[#111] text-white pr-14 focus-visible:ring-1 focus-visible:ring-[#666] focus-visible:ring-offset-0 placeholder:text-[#444]"
+              className="h-14 text-2xl font-mono tracking-widest border-[#222] bg-[#0f0f0f] text-white pr-16 focus-visible:ring-1 focus-visible:ring-[#444] focus-visible:ring-offset-0 placeholder:text-[#2a2a2a]"
             />
-            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] text-xs font-bold">BTC</span>
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[#444] text-xs font-bold">{baseAsset}</span>
           </div>
         </div>
 
-        {/* ── Long / Short Buttons ──────────────── */}
+        {/* ── LONG / SHORT ──────────────────────── */}
         <div className="space-y-2">
           <div className="flex gap-3">
             <button
               disabled={isTradeDisabled}
               onClick={() => handleTrade("long")}
               className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-all active:scale-[0.98] ${
-                isTradeDisabled
-                  ? "bg-[#222] text-[#555] border border-[#333] cursor-not-allowed"
-                  : "bg-[#16a34a] text-white border border-[#15803d] hover:bg-[#15803d]"
+                isTradeDisabled ? "bg-[#111] text-[#333] border border-[#1a1a1a] cursor-not-allowed" : "bg-[#16a34a] text-white border border-[#15803d] hover:bg-[#15803d]"
               }`}
             >
-              {tradeLong.isPending
-                ? <Loader2 className="w-5 h-5 animate-spin mx-auto" />
-                : `LONG ${selectedLeverage}x`}
+              {tradeLong.isPending ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : `LONG ${selectedLeverage}×`}
             </button>
             <button
               disabled={isTradeDisabled}
               onClick={() => handleTrade("short")}
               className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-all active:scale-[0.98] ${
-                isTradeDisabled
-                  ? "bg-[#222] text-[#555] border border-[#333] cursor-not-allowed"
-                  : "bg-[#dc2626] text-white border border-[#b91c1c] hover:bg-[#b91c1c]"
+                isTradeDisabled ? "bg-[#111] text-[#333] border border-[#1a1a1a] cursor-not-allowed" : "bg-[#dc2626] text-white border border-[#b91c1c] hover:bg-[#b91c1c]"
               }`}
             >
-              {tradeShort.isPending
-                ? <Loader2 className="w-5 h-5 animate-spin mx-auto" />
-                : `SHORT ${selectedLeverage}x`}
+              {tradeShort.isPending ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : `SHORT ${selectedLeverage}×`}
             </button>
           </div>
           {hasPosition && (
-            <p className="text-center text-xs font-bold text-amber-500 tracking-widest">
-              CLOSE CURRENT POSITION FIRST
-            </p>
+            <p className="text-center text-[10px] font-bold text-amber-600 tracking-widest">CLOSE CURRENT POSITION FIRST</p>
           )}
         </div>
 
-        {/* ── Close All ─────────────────────────── */}
+        {/* ── CLOSE ALL ─────────────────────────── */}
         <div>
           <button
             onClick={() => setIsConfirmOpen(true)}
             disabled={isExecuting}
-            className="w-full h-16 bg-[#dc2626] hover:bg-[#b91c1c] text-white font-bold tracking-widest text-lg rounded uppercase transition-all active:scale-[0.98] border border-[#7f1d1d] shadow-[0_0_15px_rgba(220,38,38,0.2)] disabled:opacity-50"
+            className="w-full h-14 bg-[#dc2626] hover:bg-[#b91c1c] text-white font-bold tracking-widest text-base rounded uppercase transition-all active:scale-[0.98] border border-[#7f1d1d] shadow-[0_0_12px_rgba(220,38,38,0.15)] disabled:opacity-50"
           >
-            {killAll.isPending ? "CLOSING..." : `CLOSE ALL ${shortSymbol(selectedSymbol)}`}
+            {killAll.isPending ? "CLOSING ALL…" : `CLOSE ALL ${selectedSymbol}`}
           </button>
         </div>
 
-        {/* ── Audit Log ─────────────────────────── */}
-        <div className="border border-[#333] rounded bg-[#111] overflow-hidden">
+        {/* ── ACCOUNT (collapsible) ─────────────── */}
+        <div className="border border-[#1a1a1a] rounded bg-[#090909] overflow-hidden">
+          <button
+            onClick={() => setAccountOpen((v) => !v)}
+            className="w-full px-4 py-3 flex justify-between items-center hover:bg-[#0f0f0f] transition-colors"
+          >
+            <div className="flex items-center gap-3">
+              <span className="text-[9px] font-bold tracking-widest text-[#555]">ACCOUNT</span>
+              {accountData && <span className="text-sm font-bold text-white tabular-nums">{fmtUsdt(accountData.balance)} USDT</span>}
+            </div>
+            {accountOpen ? <ChevronUp className="w-4 h-4 text-[#333]" /> : <ChevronDown className="w-4 h-4 text-[#333]" />}
+          </button>
+          {accountOpen && accountData && (
+            <div className="px-4 pb-4 grid grid-cols-2 gap-3 border-t border-[#141414] pt-3 text-sm">
+              <div>
+                <div className="text-[#444] text-[9px] tracking-widest">AVAILABLE</div>
+                <div className="font-bold text-[#4ade80] tabular-nums">{fmtUsdt(accountData.available)}</div>
+              </div>
+              <div className="text-right">
+                <div className="text-[#444] text-[9px] tracking-widest">EQUITY</div>
+                <div className="font-bold text-white tabular-nums">{fmtUsdt(accountData.balance)}</div>
+              </div>
+              <div>
+                <div className="text-[#444] text-[9px] tracking-widest">FROZEN</div>
+                <div className="text-[#666] tabular-nums">{fmtUsdt(accountData.frozen)}</div>
+              </div>
+              <div className="text-right">
+                <div className="text-[#444] text-[9px] tracking-widest">UNREALIZED PNL</div>
+                <div className={`tabular-nums ${parseFloat(accountData.unrealizedPNL ?? "0") >= 0 ? "text-[#4ade80]" : "text-[#f87171]"}`}>
+                  {parseFloat(accountData.unrealizedPNL ?? "0") >= 0 ? "+" : ""}{fmtUsdt(accountData.unrealizedPNL)}
+                </div>
+              </div>
+              <div className="col-span-2 text-[8px] text-[#333] tracking-widest">{accountData.positionMode}</div>
+            </div>
+          )}
+        </div>
+
+        {/* ── AUDIT LOG (collapsible) ────────────── */}
+        <div className="border border-[#1a1a1a] rounded bg-[#090909] overflow-hidden">
           <button
             onClick={() => setLogsOpen((v) => !v)}
-            className="w-full p-3 flex justify-between items-center bg-[#1a1a1a] hover:bg-[#222] transition-colors"
+            className="w-full p-3 flex justify-between items-center hover:bg-[#0f0f0f] transition-colors"
           >
-            <span className="text-[10px] font-bold tracking-widest text-[#888]">AUDIT LOG</span>
-            {logsOpen ? <ChevronUp className="w-4 h-4 text-[#666]" /> : <ChevronDown className="w-4 h-4 text-[#666]" />}
+            <span className="text-[9px] font-bold tracking-widest text-[#444]">AUDIT LOG</span>
+            {logsOpen ? <ChevronUp className="w-4 h-4 text-[#333]" /> : <ChevronDown className="w-4 h-4 text-[#333]" />}
           </button>
           {logsOpen && (
-            <div className="p-3 space-y-2 max-h-52 overflow-y-auto text-[11px] font-mono leading-tight">
+            <div className="p-3 space-y-2 max-h-48 overflow-y-auto text-[11px] font-mono leading-tight border-t border-[#141414]">
               {!logsData?.logs?.length ? (
-                <div className="text-[#555] text-center py-2">NO RECORDS</div>
+                <div className="text-[#333] text-center py-2">NO RECORDS</div>
               ) : (
                 logsData.logs.slice(0, 8).map((log, i) => (
-                  <div key={i} className="flex flex-col border-b border-[#222] pb-2 last:border-0 last:pb-0">
+                  <div key={i} className="flex flex-col border-b border-[#141414] pb-2 last:border-0 last:pb-0">
                     <div className="flex gap-2 items-baseline">
-                      <span className="text-[#555] shrink-0">{format(new Date(log.ts), "HH:mm:ss")}</span>
-                      <span className="text-[#aaa] font-bold">{log.action}</span>
-                      <span className="text-[#777]">{log.symbol}</span>
-                      <span className={`ml-auto ${log.error ? "text-red-500" : "text-[#4ade80]"}`}>[{log.status}]</span>
+                      <span className="text-[#333] shrink-0">{format(new Date(log.ts), "HH:mm:ss")}</span>
+                      <span className="text-[#777] font-bold">{log.action}</span>
+                      <span className="text-[#555]">{log.symbol}</span>
+                      <span className={`ml-auto ${log.error ? "text-red-600" : "text-[#3a7a3a]"}`}>[{log.status}]</span>
                     </div>
-                    {log.error && <div className="text-red-500/80 pl-14 truncate">ERR: {log.error}</div>}
+                    {log.error && <div className="text-red-700 pl-14 truncate">ERR: {log.error}</div>}
                   </div>
                 ))
               )}
