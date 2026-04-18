@@ -26,13 +26,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Lock, Loader2, X, Terminal, AlertTriangle, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
+import { Lock, Loader2, X, Terminal, AlertTriangle, ChevronDown, ChevronUp, RefreshCw, Pencil, Plus, Check } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-const FAVORITES: string[] = [
+const DEFAULT_FAVORITES: string[] = [
   "BTCUSDT",
   "ETHUSDT",
   "BNBUSDT",
@@ -42,6 +42,7 @@ const FAVORITES: string[] = [
   "MYXUSDT",
   "ORDIUSDT",
 ];
+const FAVS_KEY = "ks_favorites_v1";
 
 const VALID_LEVERAGES = [71, 77, 81, 85] as const;
 type ValidLeverage = (typeof VALID_LEVERAGES)[number];
@@ -110,6 +111,40 @@ function useFavoritePrices(
   }, [symbols.join(","), token, intervalMs]);
 
   return prices;
+}
+
+// ─── Editable favorites (localStorage-persisted) ─────────────────────────────
+
+function useFavorites() {
+  const [favorites, setFavorites] = useState<string[]>(() => {
+    try {
+      const stored = localStorage.getItem(FAVS_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored) as string[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch { /* ignore */ }
+    return DEFAULT_FAVORITES;
+  });
+
+  const persist = (next: string[]) => {
+    setFavorites(next);
+    try { localStorage.setItem(FAVS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  };
+
+  const addFavorite = (raw: string): boolean => {
+    const sym = raw.trim().toUpperCase().replace(/\s/g, "");
+    if (!sym || favorites.includes(sym)) return false;
+    // Auto-append USDT if user typed a bare asset like "SOL"
+    const full = sym.endsWith("USDT") ? sym : sym + "USDT";
+    if (favorites.includes(full)) return false;
+    persist([...favorites, full]);
+    return true;
+  };
+
+  const removeFavorite = (sym: string) => persist(favorites.filter((f) => f !== sym));
+
+  return { favorites, addFavorite, removeFavorite };
 }
 
 // ─── Live Price via Bitunix WebSocket (with REST fallback) ───────────────────
@@ -555,9 +590,12 @@ function MainApp() {
   // ── Symbol & price state
   const [selectedSymbol, setSelectedSymbol] = useState("BTCUSDT");
   const { price, connected: wsConnected } = useMarketPrice(selectedSymbol, token);
-  const favPrices = useFavoritePrices(FAVORITES, token);
+  const { favorites, addFavorite, removeFavorite } = useFavorites();
+  const favPrices = useFavoritePrices(favorites, token);
 
   // ── UI state
+  const [favsEditMode, setFavsEditMode] = useState(false);
+  const [addingInput, setAddingInput] = useState("");
   const [amount, setAmount] = useState("");
   const [selectedLeverage, setSelectedLeverage] = useState<ValidLeverage>(81);
   const [isSettingLev, setIsSettingLev] = useState(false);
@@ -805,11 +843,11 @@ function MainApp() {
         {/* Favorites strip — collapsible */}
         <div className="border-t border-[#1a1a1a]">
           {/* Toggle bar */}
-          <button
-            onClick={() => setFavsOpen((v) => !v)}
-            className="w-full flex items-center justify-between px-4 py-1.5 text-[#555] hover:text-[#888] transition-colors"
-          >
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between px-4 py-1.5">
+            <button
+              onClick={() => { setFavsOpen((v) => !v); setFavsEditMode(false); }}
+              className="flex items-center gap-2 text-[#555] hover:text-[#888] transition-colors flex-1"
+            >
               {!favsOpen && (
                 <span className="text-[11px] font-bold text-white tracking-wider px-2 py-0.5 border border-[#444] rounded bg-[#1a1a1a]">
                   {shortSymbol(selectedSymbol)}
@@ -818,39 +856,98 @@ function MainApp() {
                   )}
                 </span>
               )}
-              <span className="text-[9px] tracking-widest uppercase">{favsOpen ? "PAIRS" : "PAIRS"}</span>
-            </div>
-            {favsOpen
-              ? <ChevronUp className="w-3 h-3" />
-              : <ChevronDown className="w-3 h-3" />
-            }
-          </button>
+              <span className="text-[9px] tracking-widest uppercase text-[#555]">PAIRS</span>
+              {favsOpen ? <ChevronUp className="w-3 h-3 ml-1" /> : <ChevronDown className="w-3 h-3 ml-1" />}
+            </button>
+            {favsOpen && (
+              <button
+                onClick={() => { setFavsEditMode((v) => !v); setAddingInput(""); }}
+                className={`p-1.5 rounded transition-colors ${favsEditMode ? "text-[#eab308]" : "text-[#555] hover:text-[#888]"}`}
+                title={favsEditMode ? "Done editing" : "Edit favorites"}
+              >
+                {favsEditMode ? <Check className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
+              </button>
+            )}
+          </div>
           {/* Expanded strip */}
           {favsOpen && (
             <div className="overflow-x-auto scrollbar-none pb-2 px-4">
               <div className="flex gap-2 w-max">
-                {FAVORITES.map((sym) => {
+                {favorites.map((sym) => {
                   const isActive = sym === selectedSymbol;
                   const fp = favPrices[sym];
                   return (
-                    <button
-                      key={sym}
-                      onClick={() => handleSwitchSymbol(sym)}
-                      className={`flex flex-col items-start px-3 py-1.5 rounded border shrink-0 transition-colors min-w-[68px] ${
-                        isActive
-                          ? "bg-white text-black border-white"
-                          : "bg-transparent border-[#333] hover:border-[#666]"
-                      }`}
-                    >
-                      <span className={`text-[11px] font-bold tracking-wider leading-tight ${isActive ? "text-black" : "text-[#ccc]"}`}>
-                        {shortSymbol(sym)}
-                      </span>
-                      <span className={`text-[10px] tabular-nums leading-tight mt-0.5 ${isActive ? "text-black/70" : "text-[#666]"}`}>
-                        {fp ? fmtPrice(fp) : <span className="opacity-40">···</span>}
-                      </span>
-                    </button>
+                    <div key={sym} className="relative shrink-0">
+                      <button
+                        onClick={() => !favsEditMode && handleSwitchSymbol(sym)}
+                        className={`flex flex-col items-start px-3 py-1.5 rounded border transition-colors min-w-[68px] ${
+                          isActive && !favsEditMode
+                            ? "bg-white text-black border-white"
+                            : favsEditMode
+                            ? "bg-transparent border-[#444] opacity-70"
+                            : "bg-transparent border-[#333] hover:border-[#666]"
+                        }`}
+                      >
+                        <span className={`text-[11px] font-bold tracking-wider leading-tight ${isActive && !favsEditMode ? "text-black" : "text-[#ccc]"}`}>
+                          {shortSymbol(sym)}
+                        </span>
+                        <span className={`text-[10px] tabular-nums leading-tight mt-0.5 ${isActive && !favsEditMode ? "text-black/70" : "text-[#666]"}`}>
+                          {fp ? fmtPrice(fp) : <span className="opacity-40">···</span>}
+                        </span>
+                      </button>
+                      {favsEditMode && (
+                        <button
+                          onClick={() => {
+                            removeFavorite(sym);
+                            if (sym === selectedSymbol && favorites.length > 1) {
+                              const next = favorites.find((f) => f !== sym);
+                              if (next) handleSwitchSymbol(next);
+                            }
+                          }}
+                          className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#dc2626] flex items-center justify-center shadow"
+                          title={`Remove ${sym}`}
+                        >
+                          <X className="w-2.5 h-2.5 text-white" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
+
+                {/* Add new pair chip */}
+                {favsEditMode && (
+                  addingInput !== null && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <input
+                        autoFocus
+                        value={addingInput}
+                        onChange={(e) => setAddingInput(e.target.value.toUpperCase())}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            const ok = addFavorite(addingInput);
+                            if (ok) setAddingInput("");
+                            else toast.error("Already in list or invalid");
+                          }
+                          if (e.key === "Escape") setAddingInput("");
+                        }}
+                        placeholder="SOL"
+                        className="w-16 px-2 py-1 text-[11px] rounded border border-[#555] bg-[#111] text-white font-mono uppercase placeholder:text-[#444] focus:outline-none focus:border-[#eab308]"
+                        maxLength={12}
+                      />
+                      <button
+                        onClick={() => {
+                          const ok = addFavorite(addingInput);
+                          if (ok) setAddingInput("");
+                          else toast.error("Already in list or invalid");
+                        }}
+                        className="w-7 h-7 rounded border border-[#555] bg-[#1a1a1a] flex items-center justify-center text-[#4ade80] hover:border-[#4ade80] transition-colors"
+                        title="Add"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )
+                )}
               </div>
             </div>
           )}
