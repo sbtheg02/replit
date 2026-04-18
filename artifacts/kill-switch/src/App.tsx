@@ -74,19 +74,88 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });
 
-// ─── Live Price via Bitunix WebSocket ────────────────────────────────────────
+// ─── Batch REST prices for the favorites strip ───────────────────────────────
 
-function useMarketPrice(symbol: string): { price: string | null; connected: boolean } {
+function useFavoritePrices(
+  symbols: string[],
+  token: string,
+  intervalMs = 5000,
+): Record<string, string> {
+  const [prices, setPrices] = useState<Record<string, string>>({});
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+
+    const fetchAll = async () => {
+      if (!token || !mountedRef.current) return;
+      try {
+        const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+        const res = await fetch(
+          `${BASE}/api/prices?symbols=${symbols.join(",")}`,
+          { headers: { "x-key": token } },
+        );
+        if (!res.ok) return;
+        const data = await res.json() as Record<string, string>;
+        if (mountedRef.current) setPrices((prev) => ({ ...prev, ...data }));
+      } catch { /* ignore */ }
+    };
+
+    void fetchAll();
+    const id = setInterval(fetchAll, intervalMs);
+    return () => {
+      mountedRef.current = false;
+      clearInterval(id);
+    };
+  }, [symbols.join(","), token, intervalMs]);
+
+  return prices;
+}
+
+// ─── Live Price via Bitunix WebSocket (with REST fallback) ───────────────────
+
+/** Extract price from any known Bitunix WS field name */
+function extractWsPrice(d: unknown): string | null {
+  if (!d || typeof d !== "object") return null;
+  const o = d as Record<string, unknown>;
+  // Bitunix uses lastPr, markPr, or price depending on the channel
+  const raw = o["lastPr"] ?? o["markPr"] ?? o["price"] ?? o["markPrice"] ?? o["lastPrice"] ?? o["indexPr"] ?? o["close"];
+  return raw != null ? String(raw) : null;
+}
+
+function useMarketPrice(symbol: string, token: string, restFallbackMs = 3500): { price: string | null; connected: boolean } {
   const [price, setPrice] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const restFallbackRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastWsPriceRef = useRef<number>(0);
   const mountedRef = useRef(true);
+
+  // REST fallback — fires if WS hasn't delivered a price after `restFallbackMs`
+  const fetchRestPrice = useCallback(async () => {
+    if (!token || !mountedRef.current) return;
+    try {
+      const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+      const res = await fetch(`${BASE}/api/ticker?symbol=${symbol}`, { headers: { "x-key": token } });
+      if (!res.ok) return;
+      const data = await res.json() as { price?: string | null };
+      if (data.price && mountedRef.current) setPrice(data.price);
+    } catch { /* ignore */ }
+  }, [symbol, token]);
 
   useEffect(() => {
     mountedRef.current = true;
     setPrice(null);
     setConnected(false);
+    lastWsPriceRef.current = 0;
+
+    // Schedule REST fallback in case WS is slow
+    restFallbackRef.current = setTimeout(fetchRestPrice, restFallbackMs);
+    // Also poll REST every 4s in case WS drops
+    const restPollId = setInterval(() => {
+      if (Date.now() - lastWsPriceRef.current > 5000) void fetchRestPrice();
+    }, 4000);
 
     const connect = () => {
       if (!mountedRef.current) return;
@@ -97,43 +166,39 @@ function useMarketPrice(symbol: string): { price: string | null; connected: bool
       ws.onopen = () => {
         if (!mountedRef.current) { ws.close(); return; }
         setConnected(true);
-        ws.send(
-          JSON.stringify({
-            op: "subscribe",
-            args: [{ instType: "FUTURES", channel: "MarketPrice", instId: symbol }],
-          }),
-        );
+        // Subscribe to ticker (lastPr) AND MarketPrice (markPr) channels
+        ws.send(JSON.stringify({
+          op: "subscribe",
+          args: [{ instType: "FUTURES", channel: "ticker", instId: symbol }],
+        }));
+        ws.send(JSON.stringify({
+          op: "subscribe",
+          args: [{ instType: "FUTURES", channel: "MarketPrice", instId: symbol }],
+        }));
       };
 
       ws.onmessage = (e) => {
         if (!mountedRef.current) return;
         try {
-          const msg = JSON.parse(e.data as string);
-          // Handle various Bitunix WS message shapes
-          const d = msg.data;
-          let p: string | undefined;
-          if (Array.isArray(d) && d[0]) {
-            p = d[0].price ?? d[0].markPrice ?? d[0].lastPrice ?? d[0].indexPrice;
-          } else if (d && typeof d === "object") {
-            p = (d as Record<string, unknown>).price as string
-              ?? (d as Record<string, unknown>).markPrice as string
-              ?? (d as Record<string, unknown>).lastPrice as string;
+          const msg = JSON.parse(e.data as string) as Record<string, unknown>;
+          let p: string | null = null;
+          if (Array.isArray(msg["data"]) && (msg["data"] as unknown[]).length > 0) {
+            p = extractWsPrice((msg["data"] as unknown[])[0]);
+          } else {
+            p = extractWsPrice(msg["data"]) ?? extractWsPrice(msg);
           }
-          // Also check top-level fields some Bitunix channels use
-          if (!p) p = msg.price ?? msg.markPrice ?? msg.lastPrice;
-          if (p) setPrice(String(p));
+          if (p) {
+            lastWsPriceRef.current = Date.now();
+            setPrice(p);
+          }
         } catch { /* ignore parse errors */ }
       };
 
-      ws.onerror = () => {
-        setConnected(false);
-      };
+      ws.onerror = () => { setConnected(false); };
 
       ws.onclose = () => {
         setConnected(false);
-        if (mountedRef.current) {
-          reconnectRef.current = setTimeout(connect, 3500);
-        }
+        if (mountedRef.current) reconnectRef.current = setTimeout(connect, 3500);
       };
     };
 
@@ -142,9 +207,11 @@ function useMarketPrice(symbol: string): { price: string | null; connected: bool
     return () => {
       mountedRef.current = false;
       clearTimeout(reconnectRef.current);
+      clearTimeout(restFallbackRef.current);
+      clearInterval(restPollId);
       wsRef.current?.close();
     };
-  }, [symbol]);
+  }, [symbol, token]);
 
   return { price, connected };
 }
@@ -320,7 +387,8 @@ function MainApp() {
 
   // ── Symbol & price state
   const [selectedSymbol, setSelectedSymbol] = useState("BTCUSDT");
-  const { price, connected: wsConnected } = useMarketPrice(selectedSymbol);
+  const { price, connected: wsConnected } = useMarketPrice(selectedSymbol, token);
+  const favPrices = useFavoritePrices(FAVORITES, token);
 
   // ── UI state
   const [amount, setAmount] = useState("");
@@ -563,17 +631,23 @@ function MainApp() {
           <div className="flex gap-2 w-max">
             {FAVORITES.map((sym) => {
               const isActive = sym === selectedSymbol;
+              const fp = favPrices[sym];
               return (
                 <button
                   key={sym}
                   onClick={() => handleSwitchSymbol(sym)}
-                  className={`px-3 py-1.5 text-xs font-bold tracking-wider rounded border shrink-0 transition-colors ${
+                  className={`flex flex-col items-start px-3 py-1.5 rounded border shrink-0 transition-colors min-w-[70px] ${
                     isActive
                       ? "bg-white text-black border-white"
-                      : "bg-transparent text-[#888] border-[#333] hover:border-[#666] hover:text-[#ccc]"
+                      : "bg-transparent border-[#333] hover:border-[#666]"
                   }`}
                 >
-                  {shortSymbol(sym)}
+                  <span className={`text-[11px] font-bold tracking-wider leading-tight ${isActive ? "text-black" : "text-[#ccc]"}`}>
+                    {shortSymbol(sym)}
+                  </span>
+                  <span className={`text-[10px] tabular-nums leading-tight mt-0.5 ${isActive ? "text-black/70" : "text-[#666]"}`}>
+                    {fp ? fmtPrice(fp) : "·"}
+                  </span>
                 </button>
               );
             })}

@@ -121,6 +121,13 @@ type PositionMode = "ONE_WAY" | "HEDGE" | "UNKNOWN";
 
 let _positionModeCache: { mode: PositionMode; expiresAt: number } | null = null;
 
+/** Coerce Bitunix's data payload (array or object) to a single record. */
+function extractAccountItem(data: unknown): Record<string, unknown> | undefined {
+  if (Array.isArray(data) && data.length > 0) return data[0] as Record<string, unknown>;
+  if (data && typeof data === "object" && !Array.isArray(data)) return data as Record<string, unknown>;
+  return undefined;
+}
+
 export async function getPositionMode(): Promise<PositionMode> {
   if (_positionModeCache && Date.now() < _positionModeCache.expiresAt) {
     return _positionModeCache.mode;
@@ -132,18 +139,14 @@ export async function getPositionMode(): Promise<PositionMode> {
       undefined,
       { marginCoin: "USDT" },
       3000,
-    )) as {
-      code?: number | string;
-      msg?: string;
-      data?: Array<Record<string, unknown>>;
-    };
+    )) as { code?: number | string; msg?: string; data?: unknown };
 
-    const accountItem = Array.isArray(json.data) ? json.data[0] : undefined;
-    const raw = accountItem?.["positionMode"] as string | undefined;
+    const item = resolveAccountItem(json.data);
+    const raw = item?.["positionMode"] as string | undefined;
     const mode: PositionMode =
       raw === "ONE_WAY" ? "ONE_WAY" : raw === "HEDGE" ? "HEDGE" : "UNKNOWN";
     _positionModeCache = { mode, expiresAt: Date.now() + 5 * 60 * 1000 };
-    logger.info({ mode }, "Position mode detected");
+    logger.info({ mode, itemKeys: item ? Object.keys(item) : null }, "Position mode detected");
     return mode;
   } catch (err) {
     logger.warn({ err }, "Failed to detect position mode, defaulting to UNKNOWN");
@@ -168,39 +171,79 @@ export interface AccountInfo {
   positionMode: string;
 }
 
-export async function getAccountInfo(): Promise<AccountInfo> {
-  const json = (await fetchBitunix(
-    "/api/v1/futures/account",
-    "GET",
-    undefined,
-    { marginCoin: "USDT" },
-    5000,
-  )) as {
-    code?: number | string;
-    msg?: string;
-    data?: Array<Record<string, unknown>>;
-  };
+/** Resolve the account record from Bitunix's response, handling all known formats. */
+function resolveAccountItem(data: unknown): Record<string, unknown> | undefined {
+  // Format 1: flat array  [ { marginCoin, available, ... } ]
+  if (Array.isArray(data) && data.length > 0) return data[0] as Record<string, unknown>;
+  // Format 2: plain object  { available, balance, ... }
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const d = data as Record<string, unknown>;
+    // Format 2a: nested accountList  { accountList: [...] }
+    if (Array.isArray(d["accountList"]) && (d["accountList"] as unknown[]).length > 0)
+      return (d["accountList"] as Record<string, unknown>[])[0];
+    // Format 2b: nested list  { list: [...] }
+    if (Array.isArray(d["list"]) && (d["list"] as unknown[]).length > 0)
+      return (d["list"] as Record<string, unknown>[])[0];
+    // Format 2c: nested data  { data: {...} }
+    if (d["data"] && typeof d["data"] === "object")
+      return d["data"] as Record<string, unknown>;
+    // Format 2d: the object itself is the account record
+    return d;
+  }
+  return undefined;
+}
 
-  const code = typeof json.code === "string" ? parseInt(json.code, 10) : json.code;
-  if (code !== undefined && code !== 0) {
-    throw new Error(`Account info failed (code=${json.code}): ${json.msg ?? "unknown"}`);
+export async function getAccountInfo(): Promise<AccountInfo> {
+  // Try without marginCoin first — some Bitunix versions return null when filtered
+  let json: { code?: number | string; msg?: string; data?: unknown } | null = null;
+  for (const params of [{} as Record<string, string>, { marginCoin: "USDT" }]) {
+    const raw = (await fetchBitunix(
+      "/api/v1/futures/account",
+      "GET",
+      undefined,
+      Object.keys(params).length ? params : undefined,
+      5000,
+    )) as { code?: number | string; msg?: string; data?: unknown };
+    json = raw;
+    const c = typeof raw.code === "string" ? parseInt(raw.code, 10) : raw.code;
+    if (c !== undefined && c !== 0) {
+      throw new Error(`Account info failed (code=${raw.code}): ${raw.msg ?? "unknown"}`);
+    }
+    // If data is truthy (not null / not empty array), use this response
+    const hasData = raw.data !== null && raw.data !== undefined
+      && !(Array.isArray(raw.data) && (raw.data as unknown[]).length === 0);
+    if (hasData) break;
+    logger.warn({ params }, "Account info returned empty data, trying without filter");
   }
 
-  const item = Array.isArray(json.data) ? json.data[0] : undefined;
+  const item = resolveAccountItem(json?.data);
 
   logger.info(
-    { keys: item ? Object.keys(item) : null },
+    {
+      rawDataType: Array.isArray(json?.data) ? "array" : typeof json?.data,
+      rawDataKeys: json?.data && typeof json?.data === "object" && !Array.isArray(json?.data)
+        ? Object.keys(json.data as object)
+        : null,
+      itemKeys: item ? Object.keys(item) : null,
+    },
     "Bitunix account info fields",
   );
 
-  const str = (k: string) => String(item?.[k] ?? item?.[k.toLowerCase()] ?? "0");
+  // Try multiple possible field name variants Bitunix uses across API versions
+  const str = (k: string, ...aliases: string[]) => {
+    for (const key of [k, ...aliases]) {
+      const v = item?.[key];
+      if (v !== undefined && v !== null && v !== "") return String(v);
+    }
+    return "0";
+  };
 
   return {
-    available: str("available"),
-    balance: str("balance"),
-    frozen: str("frozen"),
-    unrealizedPNL: str("unrealizedPNL"),
-    bonus: str("bonus"),
+    available: str("available", "availableBalance", "availableBal"),
+    balance: str("balance", "totalEquity", "equity", "totalBalance"),
+    frozen: str("frozen", "frozenBalance", "frozenBal", "orderMargin"),
+    unrealizedPNL: str("unrealizedPNL", "unrealizedPnl", "unrealisedPNL", "unRealizedPNL"),
+    bonus: str("bonus", "voucherBalance"),
     positionMode: String(item?.["positionMode"] ?? "UNKNOWN"),
   };
 }
@@ -217,39 +260,119 @@ export interface LeverageMarginMode {
 export async function getLeverageMarginMode(
   symbol: string,
 ): Promise<LeverageMarginMode> {
-  const json = (await fetchBitunix(
-    "/api/v1/futures/account/get_leverage_margin_mode",
-    "GET",
-    undefined,
-    { symbol, marginCoin: "USDT" },
-    5000,
-  )) as {
-    code?: number | string;
-    msg?: string;
-    data?: Record<string, unknown>;
-  };
+  // Try without marginCoin first (some Bitunix API versions reject it with code 10007)
+  let json: { code?: number | string; msg?: string; data?: unknown } | null = null;
+
+  for (const params of [{ symbol }, { symbol, marginCoin: "USDT" }]) {
+    try {
+      json = (await fetchBitunix(
+        "/api/v1/futures/account/get_leverage_margin_mode",
+        "GET",
+        undefined,
+        params,
+        5000,
+      )) as { code?: number | string; msg?: string; data?: unknown };
+
+      const code = typeof json.code === "string" ? parseInt(json.code, 10) : json.code;
+      if (code === 0) break; // success
+      logger.warn({ params, code: json.code, msg: json.msg }, "getLeverageMarginMode non-zero, trying next params");
+    } catch (err) {
+      logger.warn({ err, params }, "getLeverageMarginMode fetch error");
+    }
+  }
+
+  if (!json) {
+    logger.warn({ symbol }, "getLeverageMarginMode: no successful response, returning defaults");
+    return { leverage: 0, marginMode: "UNKNOWN" };
+  }
 
   const code = typeof json.code === "string" ? parseInt(json.code, 10) : json.code;
   if (code !== undefined && code !== 0) {
-    throw new Error(
-      `getLeverageMarginMode failed (code=${json.code}): ${json.msg ?? "unknown"}`,
-    );
+    // Non-fatal — caller must handle missing leverage gracefully
+    logger.warn({ symbol, code: json.code, msg: json.msg }, "getLeverageMarginMode failed, returning defaults");
+    return { leverage: 0, marginMode: "UNKNOWN" };
   }
 
-  logger.info(
-    { data: json.data },
-    "Bitunix leverage/margin mode",
-  );
+  const d = extractAccountItem(json.data) ?? ({} as Record<string, unknown>);
 
-  const d = (json.data ?? {}) as Record<string, unknown>;
-  // Bitunix may return leverage as a number or string
+  logger.info({ symbol, data: d, keys: Object.keys(d) }, "Bitunix leverage/margin mode data");
+
   const leverage =
     typeof d["leverage"] === "number"
       ? d["leverage"]
-      : parseInt(String(d["leverage"] ?? d["longLeverage"] ?? "0"), 10);
-  const marginMode = String(d["marginMode"] ?? d["positionType"] ?? "UNKNOWN");
+      : parseInt(String(d["leverage"] ?? d["longLeverage"] ?? d["buyLeverage"] ?? "0"), 10);
+  const marginMode = String(
+    d["marginMode"] ?? d["positionType"] ?? d["marginType"] ?? "UNKNOWN",
+  );
 
   return { leverage: isNaN(leverage) ? 0 : leverage, marginMode };
+}
+
+// ---------------------------------------------------------------------------
+// Ticker price (public endpoint — no auth required)
+// ---------------------------------------------------------------------------
+
+export async function getTickerPrice(symbol: string): Promise<string | null> {
+  try {
+    // Public endpoint — build URL directly without auth headers
+    const url = `https://fapi.bitunix.com/api/v1/futures/market/tickers?symbol=${encodeURIComponent(symbol)}`;
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(4000),
+    });
+    const json = (await res.json()) as { code?: number; data?: unknown };
+    if (json.code !== 0) return null;
+
+    // data may be an array or a single object
+    const item = Array.isArray(json.data) ? json.data[0] : json.data;
+    if (!item || typeof item !== "object") return null;
+
+    const d = item as Record<string, unknown>;
+    logger.info({ symbol, keys: Object.keys(d), lastPr: d["lastPr"] }, "Ticker price data");
+
+    // Bitunix uses 'lastPr' for last traded price; try common variants
+    const price =
+      d["lastPr"] ?? d["last"] ?? d["close"] ?? d["price"] ?? d["markPr"] ?? d["markPrice"];
+    return price != null ? String(price) : null;
+  } catch (err) {
+    logger.warn({ err, symbol }, "getTickerPrice failed");
+    return null;
+  }
+}
+
+export async function getTickerPrices(symbols: string[]): Promise<Record<string, string>> {
+  const results: Record<string, string> = {};
+  // Batch: try to get all tickers at once (Bitunix supports no-symbol = all tickers)
+  try {
+    const url = `https://fapi.bitunix.com/api/v1/futures/market/tickers`;
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(5000),
+    });
+    const json = (await res.json()) as { code?: number; data?: unknown };
+    if (json.code === 0 && Array.isArray(json.data)) {
+      for (const item of json.data as Record<string, unknown>[]) {
+        const sym = String(item["symbol"] ?? "");
+        if (!sym) continue;
+        const price = item["lastPr"] ?? item["last"] ?? item["close"] ?? item["price"] ?? item["markPr"];
+        if (price != null) results[sym] = String(price);
+      }
+    }
+  } catch (err) {
+    logger.warn({ err }, "getTickerPrices batch failed");
+  }
+
+  // Fill any missing symbols individually
+  const missing = symbols.filter((s) => !results[s]);
+  await Promise.allSettled(
+    missing.map(async (sym) => {
+      const p = await getTickerPrice(sym);
+      if (p) results[sym] = p;
+    }),
+  );
+  return results;
 }
 
 // ---------------------------------------------------------------------------

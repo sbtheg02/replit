@@ -16,6 +16,8 @@ import {
   placeMarketOrder,
   getAccountInfo,
   getLeverageMarginMode,
+  getTickerPrice,
+  getTickerPrices,
 } from "../lib/bitunix.js";
 import { logEvent, readLogs } from "../lib/actionLog.js";
 
@@ -317,6 +319,44 @@ router.get("/account", async (req, res) => {
       bonus: info.bonus,
       positionMode: info.positionMode,
     });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: message });
+  }
+});
+
+// GET /ticker?symbol=BTCUSDT — live price from Bitunix public ticker endpoint
+router.get("/ticker", async (req, res) => {
+  if (!requireAppKey(req, res)) return;
+  const symbol = String(req.query["symbol"] ?? "").toUpperCase();
+  if (!symbol) {
+    res.status(400).json({ error: "symbol query param required" });
+    return;
+  }
+  try {
+    const price = await getTickerPrice(symbol);
+    res.json({ symbol, price });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: message });
+  }
+});
+
+// GET /prices?symbols=BTCUSDT,ETHUSDT — batch prices for the favorites strip
+router.get("/prices", async (req, res) => {
+  if (!requireAppKey(req, res)) return;
+  const raw = String(req.query["symbols"] ?? "");
+  const symbols = raw
+    .split(",")
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean);
+  if (!symbols.length) {
+    res.status(400).json({ error: "symbols query param required" });
+    return;
+  }
+  try {
+    const prices = await getTickerPrices(symbols);
+    res.json(prices);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });
