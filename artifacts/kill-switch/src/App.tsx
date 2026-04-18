@@ -322,17 +322,8 @@ function MainApp() {
           <Terminal className="h-5 w-5 text-[#888]" />
           <span className="font-bold tracking-widest text-sm text-white">BTCUSDT Control</span>
         </div>
-        <div className="flex items-center gap-2">
-          {positionMode && (
-            <div className={`text-[10px] font-bold px-2 py-1 rounded tracking-widest border ${
-              positionMode === "UNKNOWN" ? "border-amber-500 text-amber-500" : "border-[#333] text-[#666]"
-            }`}>
-              {positionMode}
-            </div>
-          )}
-          <div className="bg-[#333] text-[10px] font-bold px-2 py-1 rounded tracking-widest text-[#888]">
-            ISOLATED FUTURES
-          </div>
+        <div className="bg-[#333] text-[10px] font-bold px-2 py-1 rounded tracking-widest text-[#888]">
+          ISOLATED FUTURES
         </div>
       </header>
 
@@ -343,9 +334,13 @@ function MainApp() {
           <div className={`px-4 py-2 border rounded font-bold tracking-widest text-sm ${statusColor} ${statusBorder} ${statusBg} flex-1 text-center`}>
             {statusText}
           </div>
-          {marginMode && (
-            <div className="px-3 py-2 border border-[#333] rounded font-bold tracking-widest text-xs text-[#888] whitespace-nowrap">
-              {marginMode}
+          {positionMode && (
+            <div className={`px-3 py-2 border rounded font-bold tracking-widest text-xs whitespace-nowrap ${
+              positionMode === "UNKNOWN"
+                ? "border-amber-500 text-amber-500 bg-amber-500/10"
+                : "border-[#333] text-[#888]"
+            }`}>
+              MODE: {positionMode}
             </div>
           )}
         </div>
@@ -408,6 +403,9 @@ function MainApp() {
             onChange={(e) => setAmount(e.target.value)}
             className="h-16 text-2xl font-mono tracking-widest border-[#333] bg-[#111] text-white focus-visible:ring-1 focus-visible:ring-[#666] focus-visible:ring-offset-0 placeholder:text-[#444]"
           />
+          <p className="text-[10px] text-[#555] tracking-wider">
+            Leverage target: {confirmedLeverage ? `${confirmedLeverage}x` : "—"} · Symbol: BTCUSDT
+          </p>
         </div>
 
         {/* Entry Buttons */}
@@ -419,12 +417,12 @@ function MainApp() {
               className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded border transition-colors ${
                 isTradeDisabled
                   ? "bg-[#1a1a1a] text-[#555] border-[#2a2a2a] cursor-not-allowed"
-                  : "bg-[#1a1a1a] text-[#aaa] border-[#333] hover:border-[#555] hover:text-white active:scale-[0.98]"
+                  : "bg-[#16a34a] text-white border-[#15803d] hover:bg-[#15803d] active:scale-[0.98]"
               }`}
             >
               {executeTrade.isPending && executeTrade.variables?.direction === "long"
                 ? <Loader2 className="w-5 h-5 animate-spin mx-auto" />
-                : "OPEN LONG"}
+                : `OPEN LONG${confirmedLeverage ? ` ${confirmedLeverage}x` : ""}`}
             </button>
             <button
               disabled={isTradeDisabled}
@@ -432,12 +430,12 @@ function MainApp() {
               className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded border transition-colors ${
                 isTradeDisabled
                   ? "bg-[#1a1a1a] text-[#555] border-[#2a2a2a] cursor-not-allowed"
-                  : "bg-[#1a1a1a] text-[#aaa] border-[#333] hover:border-[#555] hover:text-white active:scale-[0.98]"
+                  : "bg-[#dc2626] text-white border-[#b91c1c] hover:bg-[#b91c1c] active:scale-[0.98]"
               }`}
             >
               {executeTrade.isPending && executeTrade.variables?.direction === "short"
                 ? <Loader2 className="w-5 h-5 animate-spin mx-auto" />
-                : "OPEN SHORT"}
+                : `OPEN SHORT${confirmedLeverage ? ` ${confirmedLeverage}x` : ""}`}
             </button>
           </div>
           {hasPositions && (
