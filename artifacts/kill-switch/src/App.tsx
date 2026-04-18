@@ -610,8 +610,8 @@ function MainApp() {
   // ── Chart data — display count per timeframe; fetch extra for HA warmup
   const chartDisplayCount =
     chartInterval === "3min"  ? 15 :
-    chartInterval === "15min" ? 13 :
-    chartInterval === "1h"    ? 10 : 6;
+    chartInterval === "15min" ? 8 :
+    chartInterval === "1h"    ? 6 : 4;
   const klineBars = useKlines(selectedSymbol, chartInterval, token, chartDisplayCount + 20);
   const countdown1h = use1hCountdown();
 
