@@ -5,15 +5,24 @@
  * API specification
  * OpenAPI spec version: 0.1.0
  */
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type {
+  MutationFunction,
   QueryFunction,
   QueryKey,
+  UseMutationOptions,
+  UseMutationResult,
   UseQueryOptions,
   UseQueryResult,
 } from "@tanstack/react-query";
 
-import type { HealthStatus } from "./api.schemas";
+import type {
+  ErrorResult,
+  HealthStatus,
+  KillResult,
+  LogsResult,
+  PositionsResult,
+} from "./api.schemas";
 
 import { customFetch } from "../custom-fetch";
 import type { ErrorType } from "../custom-fetch";
@@ -92,6 +101,228 @@ export function useHealthCheck<
   request?: SecondParameter<typeof customFetch>;
 }): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
   const queryOptions = getHealthCheckQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * Immediately closes all open futures positions on Bitunix with retry and verification
+ * @summary Close all open positions
+ */
+export const getKillAllUrl = () => {
+  return `/api/kill`;
+};
+
+export const killAll = async (options?: RequestInit): Promise<KillResult> => {
+  return customFetch<KillResult>(getKillAllUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getKillAllMutationOptions = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof killAll>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof killAll>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = ["killAll"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof killAll>>,
+    void
+  > = () => {
+    return killAll(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type KillAllMutationResult = NonNullable<
+  Awaited<ReturnType<typeof killAll>>
+>;
+
+export type KillAllMutationError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Close all open positions
+ */
+export const useKillAll = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof killAll>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof killAll>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getKillAllMutationOptions(options));
+};
+
+/**
+ * Returns all currently open futures positions on Bitunix
+ * @summary Get open positions
+ */
+export const getGetPositionsUrl = () => {
+  return `/api/positions`;
+};
+
+export const getPositions = async (
+  options?: RequestInit,
+): Promise<PositionsResult> => {
+  return customFetch<PositionsResult>(getGetPositionsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetPositionsQueryKey = () => {
+  return [`/api/positions`] as const;
+};
+
+export const getGetPositionsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getPositions>>,
+  TError = ErrorType<ErrorResult>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getPositions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetPositionsQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getPositions>>> = ({
+    signal,
+  }) => getPositions({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getPositions>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetPositionsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getPositions>>
+>;
+export type GetPositionsQueryError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Get open positions
+ */
+
+export function useGetPositions<
+  TData = Awaited<ReturnType<typeof getPositions>>,
+  TError = ErrorType<ErrorResult>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getPositions>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetPositionsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * Returns the last 50 kill switch action log entries
+ * @summary Get kill switch action logs
+ */
+export const getGetLogsUrl = () => {
+  return `/api/logs`;
+};
+
+export const getLogs = async (options?: RequestInit): Promise<LogsResult> => {
+  return customFetch<LogsResult>(getGetLogsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetLogsQueryKey = () => {
+  return [`/api/logs`] as const;
+};
+
+export const getGetLogsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getLogs>>,
+  TError = ErrorType<ErrorResult>,
+>(options?: {
+  query?: UseQueryOptions<Awaited<ReturnType<typeof getLogs>>, TError, TData>;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetLogsQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getLogs>>> = ({
+    signal,
+  }) => getLogs({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getLogs>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetLogsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getLogs>>
+>;
+export type GetLogsQueryError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Get kill switch action logs
+ */
+
+export function useGetLogs<
+  TData = Awaited<ReturnType<typeof getLogs>>,
+  TError = ErrorType<ErrorResult>,
+>(options?: {
+  query?: UseQueryOptions<Awaited<ReturnType<typeof getLogs>>, TError, TData>;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetLogsQueryOptions(options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;

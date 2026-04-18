@@ -14,3 +14,45 @@ import * as zod from "zod";
 export const HealthCheckResponse = zod.object({
   status: zod.string(),
 });
+
+/**
+ * Immediately closes all open futures positions on Bitunix with retry and verification
+ * @summary Close all open positions
+ */
+export const KillAllResponse = zod.object({
+  ok: zod.boolean(),
+  remaining: zod.number(),
+  durationMs: zod.number(),
+});
+
+/**
+ * Returns all currently open futures positions on Bitunix
+ * @summary Get open positions
+ */
+export const GetPositionsResponse = zod.object({
+  positions: zod.array(
+    zod.object({
+      symbol: zod.string(),
+      side: zod.string(),
+      size: zod.string(),
+      entryPrice: zod.string(),
+      unrealisedPnl: zod.string(),
+    }),
+  ),
+  count: zod.number(),
+});
+
+/**
+ * Returns the last 50 kill switch action log entries
+ * @summary Get kill switch action logs
+ */
+export const GetLogsResponse = zod.object({
+  logs: zod.array(
+    zod.object({
+      ts: zod.number(),
+      remaining: zod.number().optional(),
+      durationMs: zod.number().optional(),
+      error: zod.string().optional(),
+    }),
+  ),
+});

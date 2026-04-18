@@ -8,3 +8,37 @@
 export interface HealthStatus {
   status: string;
 }
+
+export interface KillResult {
+  ok: boolean;
+  remaining: number;
+  durationMs: number;
+}
+
+export interface Position {
+  symbol: string;
+  side: string;
+  size: string;
+  entryPrice: string;
+  unrealisedPnl: string;
+}
+
+export interface PositionsResult {
+  positions: Position[];
+  count: number;
+}
+
+export interface LogEntry {
+  ts: number;
+  remaining?: number;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface LogsResult {
+  logs: LogEntry[];
+}
+
+export interface ErrorResult {
+  error: string;
+}

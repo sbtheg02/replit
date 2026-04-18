@@ -10,6 +10,8 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: killswitch
+    description: Kill switch operations
 paths:
   /healthz:
     get:
@@ -24,7 +26,87 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /kill:
+    post:
+      operationId: killAll
+      tags: [killswitch]
+      summary: Close all open positions
+      description: Immediately closes all open futures positions on Bitunix with retry and verification
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: All positions closed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KillResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "429":
+          description: Cooldown active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "500":
+          description: Exchange error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /positions:
+    get:
+      operationId: getPositions
+      tags: [killswitch]
+      summary: Get open positions
+      description: Returns all currently open futures positions on Bitunix
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Current open positions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PositionsResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /logs:
+    get:
+      operationId: getLogs
+      tags: [killswitch]
+      summary: Get kill switch action logs
+      description: Returns the last 50 kill switch action log entries
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Log entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogsResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
 components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-key
   schemas:
     HealthStatus:
       type: object
@@ -33,4 +115,76 @@ components:
           type: string
       required:
         - status
-
+    KillResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        remaining:
+          type: number
+        durationMs:
+          type: number
+      required:
+        - ok
+        - remaining
+        - durationMs
+    Position:
+      type: object
+      properties:
+        symbol:
+          type: string
+        side:
+          type: string
+        size:
+          type: string
+        entryPrice:
+          type: string
+        unrealisedPnl:
+          type: string
+      required:
+        - symbol
+        - side
+        - size
+        - entryPrice
+        - unrealisedPnl
+    PositionsResult:
+      type: object
+      properties:
+        positions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Position"
+        count:
+          type: number
+      required:
+        - positions
+        - count
+    LogEntry:
+      type: object
+      properties:
+        ts:
+          type: number
+        remaining:
+          type: number
+        durationMs:
+          type: number
+        error:
+          type: string
+      required:
+        - ts
+    LogsResult:
+      type: object
+      properties:
+        logs:
+          type: array
+          items:
+            $ref: "#/components/schemas/LogEntry"
+      required:
+        - logs
+    ErrorResult:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error

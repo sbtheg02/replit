@@ -6,4 +6,10 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from "./errorResult";
 export * from "./healthStatus";
+export * from "./killResult";
+export * from "./logEntry";
+export * from "./logsResult";
+export * from "./position";
+export * from "./positionsResult";
