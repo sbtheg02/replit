@@ -194,26 +194,43 @@ function resolveAccountItem(data: unknown): Record<string, unknown> | undefined 
 }
 
 export async function getAccountInfo(): Promise<AccountInfo> {
-  // Try without marginCoin first — some Bitunix versions return null when filtered
+  // marginCoin=USDT is required — try that first, fall back to no param if rejected
   let json: { code?: number | string; msg?: string; data?: unknown } | null = null;
-  for (const params of [{} as Record<string, string>, { marginCoin: "USDT" }]) {
-    const raw = (await fetchBitunix(
-      "/api/v1/futures/account",
-      "GET",
-      undefined,
-      Object.keys(params).length ? params : undefined,
-      5000,
-    )) as { code?: number | string; msg?: string; data?: unknown };
-    json = raw;
+  let lastErrMsg = "no response";
+
+  for (const params of [{ marginCoin: "USDT" }, {} as Record<string, string>]) {
+    let raw: { code?: number | string; msg?: string; data?: unknown };
+    try {
+      raw = (await fetchBitunix(
+        "/api/v1/futures/account",
+        "GET",
+        undefined,
+        Object.keys(params).length ? params : undefined,
+        5000,
+      )) as { code?: number | string; msg?: string; data?: unknown };
+    } catch (err) {
+      lastErrMsg = err instanceof Error ? err.message : String(err);
+      logger.warn({ params, err: lastErrMsg }, "Account fetch error, trying next params");
+      continue;
+    }
+
     const c = typeof raw.code === "string" ? parseInt(raw.code, 10) : raw.code;
     if (c !== undefined && c !== 0) {
-      throw new Error(`Account info failed (code=${raw.code}): ${raw.msg ?? "unknown"}`);
+      lastErrMsg = `code=${raw.code}: ${raw.msg ?? "unknown"}`;
+      logger.warn({ params, code: raw.code }, "Account info non-zero, trying next params");
+      continue;
     }
-    // If data is truthy (not null / not empty array), use this response
+
+    // Success with code=0 — check if data is populated
     const hasData = raw.data !== null && raw.data !== undefined
       && !(Array.isArray(raw.data) && (raw.data as unknown[]).length === 0);
-    if (hasData) break;
+    if (hasData) { json = raw; break; }
     logger.warn({ params }, "Account info returned empty data, trying without filter");
+    json = raw; // keep as fallback even if empty
+  }
+
+  if (!json) {
+    throw new Error(`Account info failed: ${lastErrMsg}`);
   }
 
   const item = resolveAccountItem(json?.data);
@@ -329,11 +346,11 @@ export async function getTickerPrice(symbol: string): Promise<string | null> {
     if (!item || typeof item !== "object") return null;
 
     const d = item as Record<string, unknown>;
-    logger.info({ symbol, keys: Object.keys(d), lastPr: d["lastPr"] }, "Ticker price data");
+    logger.info({ symbol, keys: Object.keys(d), lastPrice: d["lastPrice"], last: d["last"] }, "Ticker price data");
 
-    // Bitunix uses 'lastPr' for last traded price; try common variants
+    // Bitunix returns 'lastPrice' or 'last' for last traded price (confirmed from prod logs)
     const price =
-      d["lastPr"] ?? d["last"] ?? d["close"] ?? d["price"] ?? d["markPr"] ?? d["markPrice"];
+      d["lastPrice"] ?? d["lastPr"] ?? d["last"] ?? d["close"] ?? d["price"] ?? d["markPrice"] ?? d["markPr"];
     return price != null ? String(price) : null;
   } catch (err) {
     logger.warn({ err, symbol }, "getTickerPrice failed");
@@ -356,7 +373,7 @@ export async function getTickerPrices(symbols: string[]): Promise<Record<string,
       for (const item of json.data as Record<string, unknown>[]) {
         const sym = String(item["symbol"] ?? "");
         if (!sym) continue;
-        const price = item["lastPr"] ?? item["last"] ?? item["close"] ?? item["price"] ?? item["markPr"];
+        const price = item["lastPrice"] ?? item["lastPr"] ?? item["last"] ?? item["close"] ?? item["price"] ?? item["markPrice"] ?? item["markPr"];
         if (price != null) results[sym] = String(price);
       }
     }

@@ -118,8 +118,8 @@ function useFavoritePrices(
 function extractWsPrice(d: unknown): string | null {
   if (!d || typeof d !== "object") return null;
   const o = d as Record<string, unknown>;
-  // Bitunix uses lastPr, markPr, or price depending on the channel
-  const raw = o["lastPr"] ?? o["markPr"] ?? o["price"] ?? o["markPrice"] ?? o["lastPrice"] ?? o["indexPr"] ?? o["close"];
+  // Bitunix prod fields (confirmed): lastPrice, markPrice, last — try in order of preference
+  const raw = o["lastPrice"] ?? o["lastPr"] ?? o["last"] ?? o["markPrice"] ?? o["markPr"] ?? o["price"] ?? o["indexPr"] ?? o["close"];
   return raw != null ? String(raw) : null;
 }
 
@@ -401,6 +401,7 @@ function MainApp() {
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [favsOpen, setFavsOpen] = useState(true);
   const [marginModal, setMarginModal] = useState<MarginModalState | null>(null);
 
   // ── Data queries
@@ -626,32 +627,58 @@ function MainApp() {
           </div>
         </div>
 
-        {/* Favorites strip */}
-        <div className="overflow-x-auto scrollbar-none pb-2 px-4">
-          <div className="flex gap-2 w-max">
-            {FAVORITES.map((sym) => {
-              const isActive = sym === selectedSymbol;
-              const fp = favPrices[sym];
-              return (
-                <button
-                  key={sym}
-                  onClick={() => handleSwitchSymbol(sym)}
-                  className={`flex flex-col items-start px-3 py-1.5 rounded border shrink-0 transition-colors min-w-[70px] ${
-                    isActive
-                      ? "bg-white text-black border-white"
-                      : "bg-transparent border-[#333] hover:border-[#666]"
-                  }`}
-                >
-                  <span className={`text-[11px] font-bold tracking-wider leading-tight ${isActive ? "text-black" : "text-[#ccc]"}`}>
-                    {shortSymbol(sym)}
-                  </span>
-                  <span className={`text-[10px] tabular-nums leading-tight mt-0.5 ${isActive ? "text-black/70" : "text-[#666]"}`}>
-                    {fp ? fmtPrice(fp) : "·"}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+        {/* Favorites strip — collapsible */}
+        <div className="border-t border-[#1a1a1a]">
+          {/* Toggle bar */}
+          <button
+            onClick={() => setFavsOpen((v) => !v)}
+            className="w-full flex items-center justify-between px-4 py-1.5 text-[#555] hover:text-[#888] transition-colors"
+          >
+            <div className="flex items-center gap-2">
+              {!favsOpen && (
+                <span className="text-[11px] font-bold text-white tracking-wider px-2 py-0.5 border border-[#444] rounded bg-[#1a1a1a]">
+                  {shortSymbol(selectedSymbol)}
+                  {favPrices[selectedSymbol] && (
+                    <span className="ml-1 text-[#888] font-normal">{fmtPrice(favPrices[selectedSymbol])}</span>
+                  )}
+                </span>
+              )}
+              <span className="text-[9px] tracking-widest uppercase">{favsOpen ? "PAIRS" : "PAIRS"}</span>
+            </div>
+            {favsOpen
+              ? <ChevronUp className="w-3 h-3" />
+              : <ChevronDown className="w-3 h-3" />
+            }
+          </button>
+          {/* Expanded strip */}
+          {favsOpen && (
+            <div className="overflow-x-auto scrollbar-none pb-2 px-4">
+              <div className="flex gap-2 w-max">
+                {FAVORITES.map((sym) => {
+                  const isActive = sym === selectedSymbol;
+                  const fp = favPrices[sym];
+                  return (
+                    <button
+                      key={sym}
+                      onClick={() => handleSwitchSymbol(sym)}
+                      className={`flex flex-col items-start px-3 py-1.5 rounded border shrink-0 transition-colors min-w-[68px] ${
+                        isActive
+                          ? "bg-white text-black border-white"
+                          : "bg-transparent border-[#333] hover:border-[#666]"
+                      }`}
+                    >
+                      <span className={`text-[11px] font-bold tracking-wider leading-tight ${isActive ? "text-black" : "text-[#ccc]"}`}>
+                        {shortSymbol(sym)}
+                      </span>
+                      <span className={`text-[10px] tabular-nums leading-tight mt-0.5 ${isActive ? "text-black/70" : "text-[#666]"}`}>
+                        {fp ? fmtPrice(fp) : <span className="opacity-40">···</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </header>
 
@@ -660,8 +687,8 @@ function MainApp() {
         {/* ── Current Pair Card ─────────────────── */}
         <div className="border border-[#333] rounded bg-[#111] p-4">
           {/* Symbol + status row */}
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-lg font-bold tracking-wider text-white">{selectedSymbol}</span>
               {hasPosition ? (
                 <span className={`text-[10px] px-2 py-0.5 rounded font-bold tracking-widest ${isLong ? "bg-[#16a34a]/20 text-[#4ade80] border border-[#16a34a]/50" : "bg-[#dc2626]/20 text-[#f87171] border border-[#dc2626]/50"}`}>
@@ -670,58 +697,62 @@ function MainApp() {
               ) : (
                 <span className="text-[10px] px-2 py-0.5 rounded font-bold tracking-widest text-[#555] border border-[#333]">FLAT</span>
               )}
-            </div>
-            <div className="flex items-center gap-2 text-right">
-              {symbolData?.marginMode && (
-                <span className="text-[10px] text-[#666] tracking-widest border border-[#333] px-1.5 py-0.5 rounded">{symbolData.marginMode}</span>
+              {/* Leverage badge — from position data when open */}
+              {(() => {
+                const lev = pos?.leverage ?? (symbolData?.leverage && Number(symbolData.leverage) > 0 ? symbolData.leverage : null);
+                if (!lev) return null;
+                return <span className="text-[10px] px-1.5 py-0.5 rounded font-bold text-[#aaa] border border-[#333]">{lev}×</span>;
+              })()}
+              {/* Margin mode — from position when open */}
+              {(pos?.marginMode ?? (symbolData?.marginMode && symbolData.marginMode !== "UNKNOWN" ? symbolData.marginMode : null)) && (
+                <span className="text-[10px] text-[#666] tracking-widest border border-[#333] px-1.5 py-0.5 rounded">
+                  {pos?.marginMode ?? symbolData?.marginMode}
+                </span>
               )}
             </div>
+            {symbolLoading && !price && (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#444]" />
+            )}
           </div>
 
           {/* Live price */}
           <div className="mb-3">
-            {symbolLoading && !price ? (
-              <div className="h-10 flex items-center">
-                <Loader2 className="w-5 h-5 animate-spin text-[#555]" />
-              </div>
-            ) : (
-              <div className={`text-4xl font-bold tracking-tight tabular-nums ${priceColor}`}>
-                {fmtPrice(price)}
-                <span className="text-sm text-[#666] ml-2 font-normal">USDT</span>
-              </div>
-            )}
+            <div className={`text-4xl font-bold tracking-tight tabular-nums ${priceColor}`}>
+              {price ? fmtPrice(price) : <span className="text-[#444]">···</span>}
+              <span className="text-sm text-[#555] ml-2 font-normal">USDT</span>
+            </div>
           </div>
 
           {/* Position details (if open) */}
           {hasPosition && pos && (
             <div className="border-t border-[#222] pt-3 mt-1 space-y-2">
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 <div>
-                  <div className="text-[#555] text-[10px] tracking-widest">SIZE (BTC)</div>
-                  <div className="font-bold">{pos.qty}</div>
+                  <div className="text-[#555] text-[10px] tracking-widest mb-0.5">SIZE</div>
+                  <div className="font-bold">{pos.qty} <span className="text-[#666] font-normal text-xs">{shortSymbol(selectedSymbol)}</span></div>
                 </div>
                 <div className="text-right">
-                  <div className="text-[#555] text-[10px] tracking-widest">PNL (USDT)</div>
+                  <div className="text-[#555] text-[10px] tracking-widest mb-0.5">UNREALIZED PNL</div>
                   <div className={`font-bold ${isPnlPos ? "text-[#4ade80]" : "text-[#f87171]"}`}>
-                    {isPnlPos ? "+" : ""}{fmtUsdt(pos.unrealizedPNL)}
+                    {isPnlPos ? "+" : ""}{fmtUsdt(pos.unrealizedPNL)} <span className="text-xs font-normal">USDT</span>
                   </div>
                 </div>
                 {pos.entryPrice && (
                   <div>
-                    <div className="text-[#555] text-[10px] tracking-widest">ENTRY (USDT)</div>
-                    <div className="text-[#ccc]">{fmtPrice(pos.entryPrice)}</div>
+                    <div className="text-[#555] text-[10px] tracking-widest mb-0.5">ENTRY</div>
+                    <div className="text-[#ccc]">{fmtPrice(pos.entryPrice)} <span className="text-[#666] text-xs">USDT</span></div>
                   </div>
                 )}
                 {pos.margin && (
                   <div className="text-right">
-                    <div className="text-[#555] text-[10px] tracking-widest">MARGIN (USDT)</div>
-                    <div className="text-[#ccc]">{fmtUsdt(pos.margin)}</div>
+                    <div className="text-[#555] text-[10px] tracking-widest mb-0.5">MARGIN</div>
+                    <div className="text-[#ccc]">{fmtUsdt(pos.margin)} <span className="text-[#666] text-xs">USDT</span></div>
                   </div>
                 )}
                 {pos.liqPrice && (
                   <div className="col-span-2">
-                    <div className="text-[#555] text-[10px] tracking-widest">LIQ PRICE (USDT)</div>
-                    <div className="text-amber-500 font-bold">{fmtPrice(pos.liqPrice)}</div>
+                    <div className="text-[#555] text-[10px] tracking-widest mb-0.5">LIQ PRICE</div>
+                    <div className="text-amber-400 font-bold">{fmtPrice(pos.liqPrice)} <span className="text-amber-600 text-xs font-normal">USDT</span></div>
                   </div>
                 )}
               </div>
@@ -731,27 +762,20 @@ function MainApp() {
                 <button
                   disabled={isClosing || isExecuting}
                   onClick={() => closePosition.mutate({ positionId: pos.positionId ?? "", data: { symbol: selectedSymbol } })}
-                  className="flex-1 h-10 text-sm font-bold tracking-widest border border-[#444] rounded hover:bg-[#333] disabled:opacity-50 transition-colors"
+                  className="flex-1 h-11 text-sm font-bold tracking-widest border border-[#444] rounded hover:bg-[#2a2a2a] disabled:opacity-50 transition-colors"
                 >
                   {isClosing ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : "CLOSE POSITION"}
                 </button>
                 <button
                   disabled={isExecuting}
                   onClick={() => setMarginModal({ positionId: pos.positionId ?? "", symbol: selectedSymbol, side: pos.side ?? "LONG", currentMargin: pos.margin ?? "" })}
-                  className="h-10 px-4 text-xs font-bold tracking-widest border border-[#333] rounded hover:bg-[#222] disabled:opacity-40 transition-colors"
+                  className="h-11 px-4 text-xs font-bold tracking-widest border border-[#333] rounded hover:bg-[#1a1a1a] disabled:opacity-40 transition-colors"
                 >
                   MARGIN
                 </button>
               </div>
             </div>
           )}
-
-          {/* Leverage badge */}
-          {symbolData?.leverage ? (
-            <div className="mt-2 text-[10px] text-[#555] tracking-widest">
-              EXCHANGE LEV: {symbolData.leverage}x
-            </div>
-          ) : null}
         </div>
 
         {/* ── Account Card (collapsible) ─────────── */}
