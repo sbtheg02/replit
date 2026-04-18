@@ -262,7 +262,7 @@ interface KlineBar {
   vol: number;
 }
 
-const KLINE_INTERVALS = ["3min", "15min", "1h", "6h"] as const;
+const KLINE_INTERVALS = ["3min", "15min", "1h", "2h", "6h"] as const;
 type KlineInterval = (typeof KLINE_INTERVALS)[number];
 
 function computeHeikinAshi(bars: KlineBar[]): KlineBar[] {
@@ -286,33 +286,113 @@ function computeHeikinAshi(bars: KlineBar[]): KlineBar[] {
   return ha;
 }
 
+/** Parse a raw kline item from WS or REST into KlineBar (array or object format) */
+function parseKlineItem(raw: unknown): KlineBar | null {
+  if (Array.isArray(raw) && raw.length >= 5) {
+    return {
+      ts:    Number(raw[0]),
+      open:  Number(raw[1]),
+      high:  Number(raw[2]),
+      low:   Number(raw[3]),
+      close: Number(raw[4]),
+      vol:   Number(raw[5] ?? 0),
+    };
+  }
+  if (raw && typeof raw === "object") {
+    const r = raw as Record<string, unknown>;
+    const ts = Number(r["ts"] ?? r["time"] ?? r["t"] ?? 0);
+    if (!ts) return null;
+    return {
+      ts,
+      open:  Number(r["open"]  ?? r["o"] ?? 0),
+      high:  Number(r["high"]  ?? r["h"] ?? 0),
+      low:   Number(r["low"]   ?? r["l"] ?? 0),
+      close: Number(r["close"] ?? r["c"] ?? r["last"] ?? 0),
+      vol:   Number(r["vol"]   ?? r["v"] ?? 0),
+    };
+  }
+  return null;
+}
+
 function useKlines(symbol: string, interval: KlineInterval, token: string, limit = 20): KlineBar[] {
   const [bars, setBars] = useState<KlineBar[]>([]);
   const mountedRef = useRef(true);
+  const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     setBars([]);
+    wsRef.current?.close();
+    wsRef.current = null;
 
-    const load = async () => {
-      if (!token || !mountedRef.current) return;
+    if (!token) return;
+
+    // ── REST: initial load + 8s backup poll ─────────────────────────────
+    const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
+    const loadRest = async () => {
+      if (!mountedRef.current) return;
       try {
-        const BASE = import.meta.env.BASE_URL?.replace(/\/$/, "") ?? "";
         const res = await fetch(
           `${BASE}/api/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
           { headers: { "x-key": token } },
         );
-        if (!res.ok) return;
+        if (!res.ok || !mountedRef.current) return;
         const data = await res.json() as KlineBar[];
-        if (mountedRef.current && Array.isArray(data)) setBars(data);
+        if (Array.isArray(data) && data.length > 0 && mountedRef.current) setBars(data);
       } catch { /* ignore */ }
     };
 
-    void load();
-    const id = setInterval(load, 5000);
+    void loadRest();
+    const restId = setInterval(loadRest, 8000);
+
+    // ── WebSocket: live forming-candle updates ───────────────────────────
+    const ws = new WebSocket(BITUNIX_WS);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      if (!mountedRef.current) { ws.close(); return; }
+      // Subscribe to Bitunix kline channel for live candle push
+      ws.send(JSON.stringify({
+        op: "subscribe",
+        args: [{ instType: "FUTURES", channel: "kline", instId: symbol, interval }],
+      }));
+    };
+
+    ws.onmessage = (e) => {
+      if (!mountedRef.current) return;
+      try {
+        const msg = JSON.parse(e.data as string) as Record<string, unknown>;
+        const arr = msg["data"];
+        if (!Array.isArray(arr) || arr.length === 0) return;
+        const bar = parseKlineItem(arr[0]);
+        if (!bar || bar.ts === 0 || bar.close === 0) return;
+
+        setBars((prev) => {
+          if (prev.length === 0) return prev;
+          const last = prev[prev.length - 1];
+          if (bar.ts === last.ts) {
+            // Update forming candle in place
+            const next = [...prev];
+            next[next.length - 1] = bar;
+            return next;
+          }
+          if (bar.ts > last.ts) {
+            // New candle — append and trim to limit
+            return [...prev, bar].slice(-limit);
+          }
+          return prev;
+        });
+      } catch { /* ignore */ }
+    };
+
+    ws.onerror = () => { /* REST poll is the fallback */ };
+    ws.onclose = () => { /* REST poll is the fallback */ };
+
     return () => {
       mountedRef.current = false;
-      clearInterval(id);
+      clearInterval(restId);
+      ws.close();
+      wsRef.current = null;
     };
   }, [symbol, interval, token, limit]);
 
@@ -610,8 +690,9 @@ function MainApp() {
   // ── Chart data — display count per timeframe; fetch extra for HA warmup
   const chartDisplayCount =
     chartInterval === "3min"  ? 15 :
-    chartInterval === "15min" ? 8 :
-    chartInterval === "1h"    ? 6 : 4;
+    chartInterval === "15min" ? 8  :
+    chartInterval === "1h"    ? 6  :
+    chartInterval === "2h"    ? 4  : 4;
   const klineBars = useKlines(selectedSymbol, chartInterval, token, chartDisplayCount + 20);
   const countdown1h = use1hCountdown();
 
