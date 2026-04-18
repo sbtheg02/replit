@@ -312,14 +312,16 @@ function CandleChart({ bars }: { bars: KlineBar[] }) {
   }
 
   const ha = computeHeikinAshi(bars);
-  const visible = ha.slice(-10);
+  const visible = ha.slice(-2);
   const n = visible.length;
 
+  const LABEL_H = 14;
   const W = 300;
-  const H = 104;
+  const H = 120;
   const padY = 8;
+  const chartH = H - LABEL_H;
   const slotW = Math.floor(W / n);
-  const candleW = Math.max(6, slotW - 4);
+  const candleW = Math.min(90, Math.max(6, slotW - 20));
   const padX = Math.floor((W - n * slotW) / 2);
 
   const allPrices = visible.flatMap((b) => [b.high, b.low]);
@@ -328,13 +330,15 @@ function CandleChart({ bars }: { bars: KlineBar[] }) {
   const priceRange = priceMax - priceMin || 1;
 
   const toY = (p: number) =>
-    padY + (1 - (p - priceMin) / priceRange) * (H - 2 * padY);
+    padY + (1 - (p - priceMin) / priceRange) * (chartH - 2 * padY);
+
+  const labels = n === 2 ? ["PREV", "NOW"] : visible.map((_, i) => String(i + 1));
 
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
       className="w-full"
-      style={{ height: 108 }}
+      style={{ height: 128 }}
       preserveAspectRatio="none"
     >
       {visible.map((bar, i) => {
@@ -348,19 +352,30 @@ function CandleChart({ bars }: { bars: KlineBar[] }) {
         const bodyBot = toY(Math.min(bar.open, bar.close));
         const bodyH = Math.max(bodyBot - bodyTop, 1.5);
         const wickX = x + candleW / 2;
+        const labelX = padX + i * slotW + slotW / 2;
 
         return (
           <g key={bar.ts}>
             <line
               x1={wickX} y1={toY(bar.high)}
               x2={wickX} y2={toY(bar.low)}
-              stroke={color} strokeWidth={1}
+              stroke={color} strokeWidth={1.5}
             />
             <rect
               x={x} y={bodyTop}
               width={candleW} height={bodyH}
               fill={fill}
             />
+            <text
+              x={labelX} y={H - 1}
+              textAnchor="middle"
+              fontSize={8}
+              fill={color}
+              fontFamily="monospace"
+              letterSpacing={1}
+            >
+              {labels[i]}
+            </text>
           </g>
         );
       })}
@@ -554,7 +569,7 @@ function MainApp() {
   const [logsOpen, setLogsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [favsOpen, setFavsOpen] = useState(true);
-  const [chartInterval, setChartInterval] = useState<KlineInterval>("3min");
+  const [chartInterval, setChartInterval] = useState<KlineInterval>("1h");
   const [marginModal, setMarginModal] = useState<MarginModalState | null>(null);
 
   // ── Chart data
