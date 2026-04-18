@@ -10,6 +10,9 @@ import {
   closeAllPositions,
   flashClosePosition,
   getOpenPositions,
+  getPositionMode,
+  setLeverage,
+  placeMarketOrder,
 } from "../lib/bitunix.js";
 import { logEvent, readLogs } from "../lib/actionLog.js";
 
@@ -18,19 +21,24 @@ const router = Router();
 const COOLDOWN_SECONDS = parseInt(process.env["KILL_COOLDOWN"] ?? "3", 10);
 const APP_PASSWORD = process.env["APP_PASSWORD"];
 const TRIGGER_TOKEN = process.env["INTERNAL_TRIGGER_TOKEN"];
-// Max age for a trigger request — reject stale triggers older than 10s
 const TRIGGER_MAX_AGE_MS = 10_000;
+
+const SYMBOL = process.env["DEFAULT_SYMBOL"] ?? "BTCUSDT";
+const LEVERAGE_TARGET = parseInt(process.env["DEFAULT_LEVERAGE"] ?? "81", 10);
+
+// Trade entry lock key — prevents double-tap on long/short buttons
+const TRADE_LOCK_KEY = "trade_entry";
+const TRADE_LOCK_SECONDS = 3;
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 type Handler = Parameters<typeof router.post>[1];
+type Req = Parameters<Handler>[0];
+type Res = Parameters<Handler>[1];
 
-function requireAppKey(
-  req: Parameters<Handler>[0],
-  res: Parameters<Handler>[1],
-): boolean {
+function requireAppKey(req: Req, res: Res): boolean {
   const key = req.headers["x-key"];
   if (!APP_PASSWORD || key !== APP_PASSWORD) {
     res.status(403).json({ error: "Unauthorized" });
@@ -41,7 +49,7 @@ function requireAppKey(
 
 async function executeKill(
   source: "manual_ui" | "trigger",
-  res: Parameters<Handler>[1],
+  res: Res,
   meta?: { triggerPrice?: number; triggerSymbol?: string },
 ): Promise<void> {
   const start = Date.now();
@@ -66,12 +74,11 @@ async function executeKill(
       ),
     ]);
 
-    // Wait before verification
     await new Promise((r) => setTimeout(r, 500));
     let positions = await getOpenPositions();
     remaining = positions.length;
 
-    // Rule 4: no blind retry — only retry if we confirmed positions still open
+    // No blind retry — only retry if verification confirms positions still open
     if (remaining > 0) {
       logEvent({
         ts: Date.now(),
@@ -126,8 +133,181 @@ async function executeKill(
 }
 
 // ---------------------------------------------------------------------------
+// Trade entry helper — shared by long and short
+// ---------------------------------------------------------------------------
+
+async function executeTrade(
+  direction: "long" | "short",
+  amount: string,
+  source: "manual_ui",
+  res: Res,
+): Promise<void> {
+  const start = Date.now();
+  const side = direction === "long" ? "BUY" : "SELL";
+
+  logEvent({
+    ts: Date.now(),
+    action: direction === "long" ? "open_long" : "open_short",
+    source,
+    status: "requested",
+    symbol: SYMBOL,
+    amount,
+    leverageTarget: LEVERAGE_TARGET,
+    exchangeEndpoint: "/api/v1/futures/trade/place_order",
+  });
+
+  try {
+    // Step 1: Check for existing BTCUSDT position — block entry if one exists
+    const positions = await getOpenPositions();
+    const existing = positions.filter((p) => p.symbol === SYMBOL);
+
+    if (existing.length > 0) {
+      release(TRADE_LOCK_KEY);
+      logEvent({
+        ts: Date.now(),
+        action: direction === "long" ? "open_long" : "open_short",
+        source,
+        status: "blocked",
+        symbol: SYMBOL,
+        amount,
+        leverageTarget: LEVERAGE_TARGET,
+        exchangeEndpoint: "/api/v1/futures/trade/place_order",
+        error: `Existing ${SYMBOL} position detected`,
+      });
+      res.status(409).json({
+        error: `Existing ${SYMBOL} position detected. Close it first.`,
+      });
+      return;
+    }
+
+    // Step 2: Detect position mode (cached for 5 min)
+    const positionMode = await getPositionMode();
+
+    // Step 3: Set leverage — abort entry if this fails
+    try {
+      await setLeverage(SYMBOL, LEVERAGE_TARGET);
+      logEvent({
+        ts: Date.now(),
+        action: "set_leverage",
+        source,
+        status: "success",
+        symbol: SYMBOL,
+        leverageTarget: LEVERAGE_TARGET,
+        positionMode,
+        exchangeEndpoint: "/api/v1/futures/account/change_leverage",
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      release(TRADE_LOCK_KEY);
+      logEvent({
+        ts: Date.now(),
+        action: "set_leverage",
+        source,
+        status: "error",
+        symbol: SYMBOL,
+        leverageTarget: LEVERAGE_TARGET,
+        exchangeEndpoint: "/api/v1/futures/account/change_leverage",
+        error: message,
+      });
+      res.status(500).json({ error: `Leverage set failed: ${message}` });
+      return;
+    }
+
+    // Step 4: Place market order
+    const result = await placeMarketOrder({
+      symbol: SYMBOL,
+      side,
+      qty: amount,
+      positionMode,
+    });
+
+    const durationMs = Date.now() - start;
+
+    logEvent({
+      ts: Date.now(),
+      action: direction === "long" ? "open_long" : "open_short",
+      source,
+      status: "submitted",
+      symbol: SYMBOL,
+      amount,
+      leverageTarget: LEVERAGE_TARGET,
+      positionMode,
+      exchangeEndpoint: "/api/v1/futures/trade/place_order",
+      durationMs,
+    });
+
+    res.json({
+      ok: true,
+      orderId: result.orderId,
+      symbol: SYMBOL,
+      side: direction === "long" ? "LONG" : "SHORT",
+      durationMs,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const durationMs = Date.now() - start;
+    release(TRADE_LOCK_KEY);
+
+    logEvent({
+      ts: Date.now(),
+      action: direction === "long" ? "open_long" : "open_short",
+      source,
+      status: "error",
+      symbol: SYMBOL,
+      amount,
+      leverageTarget: LEVERAGE_TARGET,
+      exchangeEndpoint: "/api/v1/futures/trade/place_order",
+      error: message,
+      durationMs,
+    });
+
+    res.status(500).json({ error: message });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
+
+// POST /trade/long — open BTCUSDT long at market, 81x leverage
+router.post("/trade/long", async (req, res) => {
+  if (!requireAppKey(req, res)) return;
+
+  const { amount } = req.body as { amount?: string };
+  const qty = String(amount ?? "").trim();
+
+  if (!qty || isNaN(parseFloat(qty)) || parseFloat(qty) <= 0) {
+    res.status(400).json({ error: "Invalid amount. Provide a positive numeric quantity." });
+    return;
+  }
+
+  if (!canFire(TRADE_LOCK_KEY, TRADE_LOCK_SECONDS)) {
+    res.status(409).json({ error: "Trade lock active. Wait before retrying." });
+    return;
+  }
+
+  await executeTrade("long", qty, "manual_ui", res);
+});
+
+// POST /trade/short — open BTCUSDT short at market, 81x leverage
+router.post("/trade/short", async (req, res) => {
+  if (!requireAppKey(req, res)) return;
+
+  const { amount } = req.body as { amount?: string };
+  const qty = String(amount ?? "").trim();
+
+  if (!qty || isNaN(parseFloat(qty)) || parseFloat(qty) <= 0) {
+    res.status(400).json({ error: "Invalid amount. Provide a positive numeric quantity." });
+    return;
+  }
+
+  if (!canFire(TRADE_LOCK_KEY, TRADE_LOCK_SECONDS)) {
+    res.status(409).json({ error: "Trade lock active. Wait before retrying." });
+    return;
+  }
+
+  await executeTrade("short", qty, "manual_ui", res);
+});
 
 // POST /kill — close all positions
 router.post("/kill", async (req, res) => {
@@ -141,21 +321,26 @@ router.post("/kill", async (req, res) => {
   await executeKill("manual_ui", res);
 });
 
-// GET /positions — list open positions
+// GET /positions — list open positions with position mode
 router.get("/positions", async (req, res) => {
   if (!requireAppKey(req, res)) return;
 
   try {
-    const raw = await getOpenPositions();
+    const [raw, positionMode] = await Promise.all([
+      getOpenPositions(),
+      getPositionMode(),
+    ]);
     const positions = raw.map((p) => ({
       positionId: p.positionId ?? "",
       symbol: p.symbol ?? "",
       side: p.side ?? "",
       size: p.size ?? p.qty ?? "",
       entryPrice: p.avgOpenPrice ?? "",
+      markPrice: p.markPrice ?? "",
       unrealisedPnl: p.unrealisedPnl ?? "",
+      leverage: p.leverage ?? "",
     }));
-    res.json({ positions, count: positions.length });
+    res.json({ positions, count: positions.length, positionMode });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });
@@ -169,7 +354,6 @@ router.post("/positions/:positionId/close", async (req, res) => {
   const { positionId } = req.params;
   const lockKey = positionLockKey(positionId);
 
-  // Per-position lock: 5 req/sec for flash close, use 1s safety window
   if (!canFire(lockKey, 1)) {
     res.status(409).json({ error: "Position lock active. Wait before retrying." });
     return;
@@ -246,13 +430,11 @@ router.post("/trigger/close", async (req, res) => {
     triggeredAt?: number;
   };
 
-  // Auth: separate token from APP_PASSWORD
   if (!TRIGGER_TOKEN || token !== TRIGGER_TOKEN) {
     res.status(403).json({ error: "Unauthorized trigger token" });
     return;
   }
 
-  // Reject stale triggers
   if (!triggeredAt || Date.now() - triggeredAt > TRIGGER_MAX_AGE_MS) {
     res.status(400).json({ error: "Stale trigger — timestamp too old" });
     return;

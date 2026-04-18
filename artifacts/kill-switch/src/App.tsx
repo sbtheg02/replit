@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { 
@@ -6,6 +6,8 @@ import {
   useGetLogs, 
   useKillAll, 
   useClosePosition,
+  useTradeLong,
+  useTradeShort,
   getGetPositionsQueryKey, 
   getGetLogsQueryKey 
 } from "@workspace/api-client-react";
@@ -13,7 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { AlertCircle, AlertTriangle, CheckCircle2, ShieldAlert, Terminal, XCircle, Power, Lock, Loader2 } from "lucide-react";
+import { Lock, Loader2, X, Terminal, ShieldAlert, CheckCircle2, AlertTriangle, XCircle, Power, ChevronDown, ChevronUp } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 
@@ -34,7 +36,7 @@ function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!password.trim()) {
-      setError("PASSWORD REQUIRED");
+      setError("ACCESS KEY REQUIRED");
       return;
     }
     localStorage.setItem("killswitch_password", password.trim());
@@ -42,18 +44,18 @@ function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   };
 
   return (
-    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-background text-foreground p-4 font-mono">
-      <Card className="w-full max-w-sm border-border bg-card">
-        <CardHeader className="space-y-2 border-b border-border pb-6">
+    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-[#0a0a0a] text-[#e5e5e5] p-4 font-mono">
+      <Card className="w-full max-w-sm border-[#333] bg-[#111]">
+        <CardHeader className="space-y-2 border-b border-[#333] pb-6">
           <div className="flex items-center justify-center mb-2">
-            <Lock className="h-12 w-12 text-muted-foreground" strokeWidth={1.5} />
+            <Lock className="h-12 w-12 text-[#888]" strokeWidth={1.5} />
           </div>
-          <CardTitle className="text-center text-xl tracking-widest text-primary uppercase">Authentication Required</CardTitle>
+          <CardTitle className="text-center text-xl tracking-widest text-[#e5e5e5] uppercase">System Locked</CardTitle>
         </CardHeader>
         <CardContent className="pt-6">
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
-              <label htmlFor="password" className="text-xs tracking-wider text-muted-foreground uppercase">
+              <label htmlFor="password" className="text-xs tracking-wider text-[#888] uppercase">
                 Access Key
               </label>
               <Input
@@ -64,13 +66,13 @@ function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
                   setPassword(e.target.value);
                   setError("");
                 }}
-                className="font-mono text-lg tracking-widest text-center border-border bg-black/50 h-14"
+                className="font-mono text-lg tracking-widest text-center border-[#333] bg-black/50 h-14 text-white"
                 autoFocus
                 autoComplete="off"
               />
-              {error && <p className="text-destructive text-xs text-center mt-2">{error}</p>}
+              {error && <p className="text-red-500 text-xs text-center mt-2">{error}</p>}
             </div>
-            <Button type="submit" className="w-full h-14 tracking-widest uppercase text-base" variant="secondary">
+            <Button type="submit" className="w-full h-14 tracking-widest uppercase text-base bg-[#333] text-white hover:bg-[#444] border border-[#444]">
               Initialize
             </Button>
           </form>
@@ -82,17 +84,27 @@ function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
 
 function MainApp() {
   const client = useQueryClient();
-  const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
-  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
-  const [closingIds, setClosingIds] = useState<Set<string>>(new Set());
-  
   const token = localStorage.getItem("killswitch_password") || "";
+
+  const [amount, setAmount] = useState("");
+  const [closingIds, setClosingIds] = useState<Set<string>>(new Set());
+  const [isTrading, setIsTrading] = useState(false);
+  const [lastError, setLastError] = useState<string | null>(null);
+  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(true);
+
+  // Auto-clear lastError
+  useEffect(() => {
+    if (!lastError) return;
+    const timer = setTimeout(() => setLastError(null), 10000);
+    return () => clearTimeout(timer);
+  }, [lastError]);
 
   const { data: positionsData, isError: isPositionsError, error: positionsError } = useGetPositions({
     request: { headers: { "x-key": token } },
     query: {
       queryKey: getGetPositionsQueryKey(),
-      refetchInterval: 5000,
+      refetchInterval: 8000,
     }
   });
 
@@ -100,21 +112,37 @@ function MainApp() {
     request: { headers: { "x-key": token } },
     query: {
       queryKey: getGetLogsQueryKey(),
-      refetchInterval: 10000,
+      refetchInterval: 30000,
     }
   });
+
+  const handleLogout = () => {
+    localStorage.removeItem("killswitch_password");
+    window.location.reload();
+  };
+
+  useEffect(() => {
+    if (isPositionsError) {
+      const errMsg = (positionsError as any)?.message?.toLowerCase() || "";
+      if (errMsg.includes("unauthorized") || errMsg.includes("401") || errMsg.includes("forbidden") || errMsg.includes("403")) {
+        handleLogout();
+      }
+    }
+  }, [isPositionsError, positionsError]);
 
   const killAll = useKillAll({
     request: { headers: { "x-key": token } },
     mutation: {
       onSuccess: () => {
         setIsConfirmOpen(false);
-        toast.success("Kill action executed successfully.");
+        setLastError(null);
+        toast.success("Kill action executed.");
         client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
         client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
       },
       onError: (err: any) => {
-        toast.error(`Kill action failed: ${err.message || "Unknown error"}`);
+        setIsConfirmOpen(false);
+        setLastError(`Close All Error: ${err.message || "Unknown error"}`);
         client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
       }
     }
@@ -125,128 +153,213 @@ function MainApp() {
     mutation: {
       onMutate: (vars) => {
         setClosingIds(prev => new Set(prev).add(vars.positionId));
+        setLastError(null);
       },
-      onSuccess: () => {
-        toast.success("Position closed successfully.");
-      },
-      onError: (err: any) => {
-        toast.error(`Failed to close position: ${err.message || "Unknown error"}`);
-      },
-      onSettled: (data, error, vars) => {
+      onSuccess: (data, vars) => {
         setClosingIds(prev => {
           const next = new Set(prev);
           next.delete(vars.positionId);
           return next;
         });
+        toast.success("Position closed.");
         client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
         client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+      },
+      onError: (err: any, vars) => {
+        setClosingIds(prev => {
+          const next = new Set(prev);
+          next.delete(vars.positionId);
+          return next;
+        });
+        setLastError(`Close Error: ${err.message || "Unknown error"}`);
       }
     }
   });
 
-  const handleLogout = () => {
-    localStorage.removeItem("killswitch_password");
-    window.location.reload();
+  const tradeLong = useTradeLong({
+    request: { headers: { "x-key": token } },
+    mutation: {
+      onMutate: () => {
+        setIsTrading(true);
+        setLastError(null);
+      },
+      onSuccess: () => {
+        toast.success("Long position opened");
+        client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
+        client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+      },
+      onError: (err: any) => {
+        const msg = err.message || "Unknown error";
+        if (msg.includes("409")) {
+          setLastError("CLOSE CURRENT POSITION FIRST");
+        } else {
+          setLastError(`Trade Error: ${msg}`);
+        }
+      },
+      onSettled: () => {
+        setIsTrading(false);
+      }
+    }
+  });
+
+  const tradeShort = useTradeShort({
+    request: { headers: { "x-key": token } },
+    mutation: {
+      onMutate: () => {
+        setIsTrading(true);
+        setLastError(null);
+      },
+      onSuccess: () => {
+        toast.success("Short position opened");
+        client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
+        client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+      },
+      onError: (err: any) => {
+        const msg = err.message || "Unknown error";
+        if (msg.includes("409")) {
+          setLastError("CLOSE CURRENT POSITION FIRST");
+        } else {
+          setLastError(`Trade Error: ${msg}`);
+        }
+      },
+      onSettled: () => {
+        setIsTrading(false);
+      }
+    }
+  });
+
+  const handleTrade = (side: "long" | "short") => {
+    const val = parseFloat(amount);
+    if (isNaN(val) || val <= 0) {
+      setLastError("Enter a valid positive amount");
+      return;
+    }
+    if (side === "long") {
+      tradeLong.mutate({ data: { amount } });
+    } else {
+      tradeShort.mutate({ data: { amount } });
+    }
   };
 
   const openCount = positionsData?.count ?? 0;
-  const isAnyClosing = closingIds.size > 0;
-  const isExecuting = killAll.isPending || isAnyClosing;
-  const isError = isPositionsError || killAll.isError || closePosition.isError;
-  const lastLog = logsData?.logs?.[0];
+  const isExecuting = killAll.isPending || isTrading || closingIds.size > 0;
+  const hasPositions = openCount > 0;
   
-  // Status Bar Color logic
-  let statusText = "SYNCING...";
-  let statusColor = "text-muted-foreground";
-  let statusBg = "bg-muted/10";
-  let StatusIcon = ShieldAlert;
-  let iconClass = "h-8 w-8";
+  let statusText = "READY";
+  let statusColor = "text-[#888]";
+  let statusBorder = "border-[#333]";
+  let statusBg = "bg-transparent";
 
-  if (isExecuting) {
-    statusText = "EXECUTING";
-    statusColor = "text-amber-500 animate-pulse";
-    statusBg = "bg-amber-500/10 border-amber-500/30";
-    StatusIcon = Loader2;
-    iconClass += " animate-spin";
-  } else if (isError) {
+  if (lastError) {
     statusText = "ERROR";
-    statusColor = "text-destructive";
-    statusBg = "bg-destructive/10 border-destructive/30";
-    StatusIcon = XCircle;
-  } else if (positionsData) {
-    if (openCount === 0) {
-      statusText = "READY";
-      statusColor = "text-emerald-500";
-      statusBg = "bg-emerald-500/10 border-emerald-500/30";
-      StatusIcon = CheckCircle2;
-    } else {
-      statusText = `${openCount} OPEN`;
-      statusColor = "text-destructive";
-      statusBg = "bg-destructive/10 border-destructive/30";
-      StatusIcon = AlertTriangle;
-    }
+    statusColor = "text-red-500";
+    statusBorder = "border-red-500";
+    statusBg = "bg-red-500/10";
+  } else if (isExecuting) {
+    statusText = "EXECUTING";
+    statusColor = "text-amber-500";
+    statusBorder = "border-amber-500";
+    statusBg = "bg-amber-500/10 animate-pulse";
+  } else if (hasPositions) {
+    statusText = `${openCount} OPEN`;
+    statusColor = "text-amber-500";
+    statusBorder = "border-amber-500";
+    statusBg = "bg-amber-500/10";
   }
 
-  // Handle Unauthorized error globally here to drop password
-  useEffect(() => {
-    if (isPositionsError) {
-      // Very loose check - usually 401 or 403 indicates auth failure
-      const errMsg = (positionsError as any)?.message?.toLowerCase() || "";
-      if (errMsg.includes("unauthorized") || errMsg.includes("401") || errMsg.includes("forbidden") || errMsg.includes("403")) {
-        handleLogout();
-      }
-    }
-  }, [isPositionsError, positionsError]);
+  const isTradeDisabled = isTrading || hasPositions || !amount.trim();
 
   return (
-    <div className="min-h-[100dvh] bg-background text-foreground flex flex-col font-mono">
-      {/* HEADER */}
-      <header className="flex-none p-4 flex items-center justify-between border-b border-border">
-        <div className="flex items-center gap-2">
-          <Terminal className="h-5 w-5 text-muted-foreground" />
-          <span className="font-bold tracking-widest text-sm text-muted-foreground">BITUNIX SYS</span>
+    <div className="min-h-[100dvh] bg-[#0a0a0a] text-[#e5e5e5] flex flex-col font-mono selection:bg-white/20">
+      {/* Header */}
+      <header className="flex-none p-4 flex items-center justify-between border-b border-[#333] bg-[#0a0a0a] sticky top-0 z-10">
+        <div className="flex items-center gap-3">
+          <Terminal className="h-5 w-5 text-[#888]" />
+          <span className="font-bold tracking-widest text-sm text-white">BTCUSDT 81x Control</span>
         </div>
-        <button 
-          onClick={handleLogout}
-          className="text-xs text-muted-foreground hover:text-foreground transition-colors tracking-widest"
-        >
-          LOGOUT
-        </button>
+        <div className="bg-[#333] text-[10px] font-bold px-2 py-1 rounded tracking-widest">
+          ISOLATED FUTURES
+        </div>
       </header>
 
-      <main className="flex-1 flex flex-col p-4 gap-6 max-w-2xl mx-auto w-full">
-        {/* STATUS PANEL */}
-        <div className={`border rounded-md p-6 flex flex-col items-center justify-center ${statusBg} transition-colors duration-500 relative`}>
-          <p className="text-sm tracking-widest mb-2 text-muted-foreground font-semibold">SYSTEM STATUS</p>
-          <div className="flex items-center gap-3">
-            <StatusIcon className={`${iconClass} ${statusColor}`} />
-            <h2 className={`text-4xl font-bold tracking-tight ${statusColor}`}>
-              {statusText}
-            </h2>
+      <main className="flex-1 flex flex-col p-4 gap-6 max-w-xl mx-auto w-full">
+        {/* Status Row */}
+        <div className="flex items-center gap-3">
+          <div className={`px-4 py-2 border rounded font-bold tracking-widest text-sm ${statusColor} ${statusBorder} ${statusBg} flex-1 text-center`}>
+            {statusText}
           </div>
-          {lastLog && (
-            <p className="text-xs text-muted-foreground mt-4 opacity-70">
-              Last action: {format(new Date(lastLog.ts), "HH:mm:ss.SSS")}
-            </p>
+          {positionsData?.positionMode && (
+            <div className={`px-3 py-2 border rounded font-bold tracking-widest text-xs whitespace-nowrap ${
+              positionsData.positionMode === "UNKNOWN" 
+                ? "border-amber-500 text-amber-500 bg-amber-500/10" 
+                : "border-[#333] text-[#888]"
+            }`}>
+              MODE: {positionsData.positionMode}
+            </div>
           )}
-          {isPositionsError && (
-            <p className="text-destructive text-sm mt-2 font-bold flex items-center gap-1">
-              <XCircle className="h-4 w-4" /> CONNECTION ERROR
+        </div>
+
+        {/* Amount Input */}
+        <div className="space-y-2">
+          <label className="text-xs font-bold tracking-widest text-[#888]">QTY (BTC)</label>
+          <Input 
+            type="text" 
+            placeholder="0.001" 
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            className="h-16 text-2xl font-mono tracking-widest border-[#333] bg-[#111] text-white focus-visible:ring-1 focus-visible:ring-[#666] focus-visible:ring-offset-0 placeholder:text-[#444]"
+          />
+          <p className="text-[10px] text-[#666] tracking-wider">Leverage target: 81x · Symbol: BTCUSDT</p>
+        </div>
+
+        {/* Entry Buttons */}
+        <div className="space-y-2">
+          <div className="flex gap-3">
+            <button
+              disabled={isTradeDisabled}
+              onClick={() => handleTrade("long")}
+              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-colors ${
+                isTradeDisabled
+                  ? "bg-[#222] text-[#555] border border-[#333] cursor-not-allowed"
+                  : "bg-[#16a34a] text-white border border-[#15803d] hover:bg-[#15803d] active:scale-[0.98]"
+              }`}
+            >
+              {tradeLong.isPending ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : "OPEN LONG 81x"}
+            </button>
+            <button
+              disabled={isTradeDisabled}
+              onClick={() => handleTrade("short")}
+              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-colors ${
+                isTradeDisabled
+                  ? "bg-[#222] text-[#555] border border-[#333] cursor-not-allowed"
+                  : "bg-[#dc2626] text-white border border-[#b91c1c] hover:bg-[#b91c1c] active:scale-[0.98]"
+              }`}
+            >
+              {tradeShort.isPending ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : "OPEN SHORT 81x"}
+            </button>
+          </div>
+          {hasPositions && (
+            <p className="text-center text-xs font-bold text-amber-500 tracking-widest mt-2">
+              CLOSE CURRENT POSITION FIRST
             </p>
           )}
         </div>
 
-        {/* POSITIONS LIST */}
-        <div className="flex flex-col gap-3">
-          <h3 className="text-xs font-bold tracking-widest text-muted-foreground mb-1">
-            OPEN POSITIONS
-          </h3>
-          {positionsData && openCount === 0 ? (
-            <div className="border border-border/50 border-dashed rounded-md p-8 flex items-center justify-center bg-card/30">
-              <span className="text-muted-foreground tracking-widest text-sm">NO OPEN POSITIONS</span>
-            </div>
-          ) : (
-            <div className="space-y-2">
+        {/* Global Error Display */}
+        {lastError && (
+          <div className="bg-red-500/10 border border-red-500/30 text-red-500 p-3 rounded text-sm font-bold flex justify-between items-center break-all">
+            <span>ERR: {lastError}</span>
+            <button onClick={() => setLastError(null)} className="p-1 hover:bg-red-500/20 rounded">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Position Card */}
+        {hasPositions && (
+          <div className="space-y-3 mt-2">
+            <h3 className="text-xs font-bold tracking-widest text-[#888]">OPEN POSITIONS</h3>
+            <div className="space-y-3">
               {positionsData?.positions?.map((pos) => {
                 const isLong = pos.side.toUpperCase() === "LONG";
                 const pnl = parseFloat(pos.unrealisedPnl || "0");
@@ -254,126 +367,136 @@ function MainApp() {
                 const isClosing = closingIds.has(pos.positionId);
 
                 return (
-                  <div key={pos.positionId} className="flex items-center justify-between p-3 border border-border rounded-md bg-card">
-                    <div className="flex flex-col gap-1.5 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm truncate">{pos.symbol}</span>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded-sm font-bold tracking-wider ${isLong ? "bg-emerald-500/20 text-emerald-500" : "bg-destructive/20 text-destructive"}`}>
+                  <div key={pos.positionId} className="border border-[#333] rounded bg-[#111] p-4 flex flex-col gap-3">
+                    <div className="flex justify-between items-center border-b border-[#222] pb-3">
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold text-xl text-white">{pos.symbol}</span>
+                        <span className={`text-xs px-2 py-0.5 rounded font-bold tracking-widest ${isLong ? "bg-[#16a34a]/20 text-[#4ade80]" : "bg-[#dc2626]/20 text-[#f87171]"}`}>
                           {pos.side.toUpperCase()}
                         </span>
                       </div>
-                      <div className="text-xs text-muted-foreground flex items-center gap-3">
-                        <span>Sz: <span className="text-foreground">{pos.size}</span></span>
-                        <span>EP: <span className="text-foreground">{pos.entryPrice}</span></span>
-                      </div>
-                      <div className="text-[10px] text-muted-foreground/40 truncate max-w-[150px]" title={pos.positionId}>
-                        ID: {pos.positionId}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-4 pl-2 shrink-0">
-                      <div className={`text-sm font-bold text-right w-20 ${isPnlPositive ? 'text-emerald-500' : 'text-destructive'}`}>
-                        {isPnlPositive ? '+' : ''}{pnl.toFixed(4)}
-                      </div>
-                      <Button 
-                        variant="outline" 
-                        size="sm" 
-                        className="font-mono text-xs h-8 border-destructive/30 text-destructive hover:bg-destructive hover:text-destructive-foreground tracking-wider"
-                        disabled={isClosing || killAll.isPending}
+                      <button
+                        disabled={isClosing || isExecuting}
                         onClick={() => closePosition.mutate({ positionId: pos.positionId })}
+                        className="text-xs font-bold tracking-widest px-4 py-2 border border-[#333] rounded hover:bg-[#333] disabled:opacity-50 transition-colors"
                       >
-                        {isClosing ? (
-                          <span className="flex items-center gap-1.5"><Loader2 className="h-3 w-3 animate-spin" /> CLOSING</span>
-                        ) : "CLOSE"}
-                      </Button>
+                        {isClosing ? "..." : "CLOSE"}
+                      </button>
+                    </div>
+                    
+                    <div className="grid grid-cols-2 gap-y-2 text-sm">
+                      <div className="flex flex-col">
+                        <span className="text-[#666] text-[10px] tracking-widest">SIZE</span>
+                        <span className="font-bold">{pos.size}</span>
+                      </div>
+                      <div className="flex flex-col text-right">
+                        <span className="text-[#666] text-[10px] tracking-widest">PNL</span>
+                        <span className={`font-bold ${isPnlPositive ? 'text-[#4ade80]' : 'text-[#f87171]'}`}>
+                          {isPnlPositive ? '+' : ''}{pnl.toFixed(5)}
+                        </span>
+                      </div>
+                      <div className="flex flex-col">
+                        <span className="text-[#666] text-[10px] tracking-widest">ENTRY</span>
+                        <span className="text-[#ccc]">{pos.entryPrice}</span>
+                      </div>
+                      {pos.markPrice && (
+                        <div className="flex flex-col text-right">
+                          <span className="text-[#666] text-[10px] tracking-widest">MARK</span>
+                          <span className="text-[#ccc]">{pos.markPrice}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex justify-between items-center pt-2 mt-1 border-t border-[#222]">
+                      <span className="text-[#444] text-[10px] truncate max-w-[200px]">
+                        ID: {pos.positionId.substring(0, 12)}...
+                      </span>
+                      {pos.leverage && (
+                        <span className="text-[#888] text-[10px] font-bold">{pos.leverage}x</span>
+                      )}
                     </div>
                   </div>
                 );
               })}
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
-        {/* KILL BUTTON */}
-        <div className="flex-1 flex items-center justify-center py-6">
+        {/* Close All Button */}
+        <div className="mt-4">
           <button
-            disabled={killAll.isPending || openCount === 0}
             onClick={() => setIsConfirmOpen(true)}
-            className={`
-              w-full max-w-[280px] aspect-square rounded-full flex flex-col items-center justify-center
-              border-4 transition-all duration-200 uppercase tracking-widest font-bold shadow-2xl
-              ${killAll.isPending 
-                ? 'border-destructive/50 bg-destructive/10 text-destructive animate-pulse' 
-                : openCount === 0
-                  ? 'border-muted bg-muted/5 text-muted-foreground opacity-50 cursor-not-allowed'
-                  : 'border-destructive bg-destructive/10 text-destructive hover:bg-destructive/20 active:scale-95'
-              }
-            `}
+            className="w-full h-16 bg-[#dc2626] hover:bg-[#b91c1c] text-white font-bold tracking-widest text-lg rounded uppercase transition-all active:scale-[0.98] border border-[#7f1d1d] shadow-[0_0_15px_rgba(220,38,38,0.2)]"
           >
-            <Power className="h-14 w-14 mb-3" strokeWidth={2.5} />
-            <span className="text-2xl">CLOSE ALL</span>
-            <span className="text-lg mt-1 opacity-80">NOW</span>
+            CLOSE ALL NOW
           </button>
         </div>
 
-        {/* RECENT LOGS */}
-        <div className="border border-border rounded-md p-4 bg-card/50">
-          <h3 className="text-xs font-bold tracking-widest text-muted-foreground mb-4 flex justify-between items-center">
-            <span>ACTION LOG</span>
-            <span className="text-[10px] opacity-50">LAST 50</span>
-          </h3>
-          <div className="space-y-2 overflow-y-auto max-h-48 pr-2">
-            {!logsData?.logs?.length ? (
-              <p className="text-xs text-muted-foreground opacity-50 text-center py-4">NO RECENT ACTIONS</p>
-            ) : (
-              logsData.logs.slice(0, 50).map((log, i) => (
-                <div key={i} className="flex flex-col sm:flex-row sm:items-center justify-between text-xs border-b border-border/50 pb-2 last:border-0 last:pb-0 gap-1">
-                  <span className="text-muted-foreground shrink-0">
-                    {format(new Date(log.ts), "HH:mm:ss.SSS")}
-                  </span>
-                  {log.error ? (
-                    <span className="text-destructive font-bold truncate max-w-[300px]" title={log.error}>
-                      ERR: {log.error}
-                    </span>
-                  ) : (
-                    <span className="text-emerald-500 font-bold truncate text-right">
-                      {log.action === "flash_close_position" ? `CLOSED POS (${log.durationMs}ms)` : `REM: ${log.remaining} (${log.durationMs}ms)`}
-                    </span>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
+        {/* Audit Log Panel */}
+        <div className="mt-8 border border-[#333] rounded bg-[#111] overflow-hidden">
+          <button 
+            onClick={() => setLogsOpen(!logsOpen)}
+            className="w-full p-3 flex justify-between items-center bg-[#1a1a1a] hover:bg-[#222] transition-colors"
+          >
+            <span className="text-xs font-bold tracking-widest text-[#888]">AUDIT LOG</span>
+            {logsOpen ? <ChevronUp className="w-4 h-4 text-[#666]" /> : <ChevronDown className="w-4 h-4 text-[#666]" />}
+          </button>
+          
+          {logsOpen && (
+            <div className="p-3 space-y-2 max-h-48 overflow-y-auto text-[11px] font-mono leading-tight">
+              {!logsData?.logs?.length ? (
+                <div className="text-[#555] text-center py-2">NO RECORDS</div>
+              ) : (
+                logsData.logs.slice(0, 5).map((log, i) => (
+                  <div key={i} className="flex flex-col border-b border-[#222] pb-2 last:border-0 last:pb-0">
+                    <div className="flex gap-2">
+                      <span className="text-[#555] shrink-0">{format(new Date(log.ts), "HH:mm:ss.SSS")}</span>
+                      <span className="text-[#aaa] font-bold">{log.action}</span>
+                      <span className={log.error ? "text-red-500" : "text-[#4ade80]"}>
+                        [{log.status}]
+                      </span>
+                    </div>
+                    {log.error && <div className="text-red-500/80 pl-[75px] truncate mt-0.5">ERR: {log.error}</div>}
+                    {(log.symbol || log.amount) && !log.error && (
+                      <div className="text-[#777] pl-[75px] mt-0.5">
+                        {log.symbol} {log.amount} {log.leverageTarget ? `${log.leverageTarget}x` : ''}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Logout Link */}
+        <div className="mt-8 text-center pb-8">
+          <button 
+            onClick={handleLogout}
+            className="text-[10px] text-[#555] hover:text-[#aaa] tracking-widest uppercase transition-colors"
+          >
+            Disconnect Session
+          </button>
         </div>
       </main>
 
-      {/* CONFIRMATION DIALOG */}
+      {/* Confirmation Dialog */}
       <Dialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
-        <DialogContent className="border-destructive/30 bg-background sm:max-w-[425px] font-mono">
+        <DialogContent className="border-[#333] bg-[#111] sm:max-w-md font-mono text-[#e5e5e5]">
           <DialogHeader>
-            <DialogTitle className="text-destructive text-xl tracking-widest uppercase flex items-center gap-2">
-              <AlertCircle className="h-6 w-6" />
-              Confirm Kill Action
-            </DialogTitle>
-            <DialogDescription className="text-foreground text-base pt-4">
-              This will immediately attempt to market close <strong className="text-destructive">{openCount}</strong> open positions.
-              <br/><br/>
-              This action cannot be reversed.
+            <DialogTitle className="text-red-500 tracking-widest uppercase">Confirm Action</DialogTitle>
+            <DialogDescription className="text-[#888] pt-2 font-mono">
+              Close all <strong className="text-white">{openCount}</strong> open positions immediately?
             </DialogDescription>
           </DialogHeader>
           
-          {killAll.isError && (
-            <div className="bg-destructive/10 border border-destructive/30 text-destructive p-3 rounded text-sm mt-2 font-bold break-all">
-              ERR: {(killAll.error as any)?.message || "Unknown error"}
-            </div>
-          )}
-
-          <DialogFooter className="mt-6 sm:justify-between flex-row gap-2">
+          <DialogFooter className="mt-4 flex gap-3">
             <Button
               type="button"
               variant="outline"
               onClick={() => setIsConfirmOpen(false)}
               disabled={killAll.isPending}
-              className="flex-1 font-mono tracking-widest border-border hover:bg-muted"
+              className="flex-1 font-mono tracking-widest border-[#333] hover:bg-[#222] text-white hover:text-white"
             >
               CANCEL
             </Button>
@@ -382,9 +505,9 @@ function MainApp() {
               variant="destructive"
               onClick={() => killAll.mutate()}
               disabled={killAll.isPending}
-              className="flex-1 font-mono tracking-widest font-bold"
+              className="flex-1 font-mono tracking-widest font-bold bg-red-600 hover:bg-red-700 text-white"
             >
-              {killAll.isPending ? "EXECUTING..." : "EXECUTE"}
+              {killAll.isPending ? "EXECUTING..." : "CONFIRM"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -397,14 +520,12 @@ function AppContent() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
 
   useEffect(() => {
-    // Add dark class to html to force dark mode globally
     document.documentElement.classList.add('dark');
-    
     const token = localStorage.getItem("killswitch_password");
     setIsAuthenticated(!!token);
   }, []);
 
-  if (isAuthenticated === null) return null; // loading
+  if (isAuthenticated === null) return null;
 
   if (!isAuthenticated) {
     return <PasswordScreen onAuthenticated={() => setIsAuthenticated(true)} />;
@@ -421,4 +542,3 @@ export default function App() {
     </QueryClientProvider>
   );
 }
-

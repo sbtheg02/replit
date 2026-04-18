@@ -23,6 +23,8 @@ import type {
   KillResult,
   LogsResult,
   PositionsResult,
+  TradeBody,
+  TradeResult,
   TriggerCloseBody,
 } from "./api.schemas";
 
@@ -112,6 +114,180 @@ export function useHealthCheck<
 }
 
 /**
+ * Checks for existing BTCUSDT position, sets leverage to 81, submits market BUY order. Returns 409 if a position already exists.
+ * @summary Open BTCUSDT long at market with 81x leverage
+ */
+export const getTradeLongUrl = () => {
+  return `/api/trade/long`;
+};
+
+export const tradeLong = async (
+  tradeBody: TradeBody,
+  options?: RequestInit,
+): Promise<TradeResult> => {
+  return customFetch<TradeResult>(getTradeLongUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(tradeBody),
+  });
+};
+
+export const getTradeLongMutationOptions = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof tradeLong>>,
+    TError,
+    { data: BodyType<TradeBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof tradeLong>>,
+  TError,
+  { data: BodyType<TradeBody> },
+  TContext
+> => {
+  const mutationKey = ["tradeLong"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof tradeLong>>,
+    { data: BodyType<TradeBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return tradeLong(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type TradeLongMutationResult = NonNullable<
+  Awaited<ReturnType<typeof tradeLong>>
+>;
+export type TradeLongMutationBody = BodyType<TradeBody>;
+export type TradeLongMutationError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Open BTCUSDT long at market with 81x leverage
+ */
+export const useTradeLong = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof tradeLong>>,
+    TError,
+    { data: BodyType<TradeBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof tradeLong>>,
+  TError,
+  { data: BodyType<TradeBody> },
+  TContext
+> => {
+  return useMutation(getTradeLongMutationOptions(options));
+};
+
+/**
+ * Checks for existing BTCUSDT position, sets leverage to 81, submits market SELL order. Returns 409 if a position already exists.
+ * @summary Open BTCUSDT short at market with 81x leverage
+ */
+export const getTradeShortUrl = () => {
+  return `/api/trade/short`;
+};
+
+export const tradeShort = async (
+  tradeBody: TradeBody,
+  options?: RequestInit,
+): Promise<TradeResult> => {
+  return customFetch<TradeResult>(getTradeShortUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(tradeBody),
+  });
+};
+
+export const getTradeShortMutationOptions = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof tradeShort>>,
+    TError,
+    { data: BodyType<TradeBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof tradeShort>>,
+  TError,
+  { data: BodyType<TradeBody> },
+  TContext
+> => {
+  const mutationKey = ["tradeShort"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof tradeShort>>,
+    { data: BodyType<TradeBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return tradeShort(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type TradeShortMutationResult = NonNullable<
+  Awaited<ReturnType<typeof tradeShort>>
+>;
+export type TradeShortMutationBody = BodyType<TradeBody>;
+export type TradeShortMutationError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Open BTCUSDT short at market with 81x leverage
+ */
+export const useTradeShort = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof tradeShort>>,
+    TError,
+    { data: BodyType<TradeBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof tradeShort>>,
+  TError,
+  { data: BodyType<TradeBody> },
+  TContext
+> => {
+  return useMutation(getTradeShortMutationOptions(options));
+};
+
+/**
  * Immediately closes all open futures positions on Bitunix with retry and verification
  * @summary Close all open positions
  */
@@ -192,7 +368,7 @@ export const useKillAll = <
 };
 
 /**
- * Returns all currently open futures positions on Bitunix
+ * Returns all currently open futures positions on Bitunix, including detected position mode
  * @summary Get open positions
  */
 export const getGetPositionsUrl = () => {

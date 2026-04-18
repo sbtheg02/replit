@@ -10,8 +10,10 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: trade
+    description: Trade entry operations (BTCUSDT 81x only)
   - name: killswitch
-    description: Kill switch operations
+    description: Kill switch and position management operations
 paths:
   /healthz:
     get:
@@ -26,6 +28,96 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /trade/long:
+    post:
+      operationId: tradeLong
+      tags: [trade]
+      summary: Open BTCUSDT long at market with 81x leverage
+      description: Checks for existing BTCUSDT position, sets leverage to 81, submits market BUY order. Returns 409 if a position already exists.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TradeBody"
+      responses:
+        "200":
+          description: Order submitted successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TradeResult"
+        "400":
+          description: Invalid amount
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "409":
+          description: Position already exists or trade lock active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "500":
+          description: Exchange error or leverage set failure
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /trade/short:
+    post:
+      operationId: tradeShort
+      tags: [trade]
+      summary: Open BTCUSDT short at market with 81x leverage
+      description: Checks for existing BTCUSDT position, sets leverage to 81, submits market SELL order. Returns 409 if a position already exists.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TradeBody"
+      responses:
+        "200":
+          description: Order submitted successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TradeResult"
+        "400":
+          description: Invalid amount
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "409":
+          description: Position already exists or trade lock active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "500":
+          description: Exchange error or leverage set failure
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
   /kill:
     post:
       operationId: killAll
@@ -64,7 +156,7 @@ paths:
       operationId: getPositions
       tags: [killswitch]
       summary: Get open positions
-      description: Returns all currently open futures positions on Bitunix
+      description: Returns all currently open futures positions on Bitunix, including detected position mode
       security:
         - ApiKeyAuth: []
       responses:
@@ -191,6 +283,33 @@ components:
           type: string
       required:
         - status
+    TradeBody:
+      type: object
+      description: Trade entry request body
+      properties:
+        amount:
+          type: string
+          description: Order quantity in base coin (BTC). Example "0.001".
+      required:
+        - amount
+    TradeResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        orderId:
+          type: string
+        symbol:
+          type: string
+        side:
+          type: string
+        durationMs:
+          type: number
+      required:
+        - ok
+        - symbol
+        - side
+        - durationMs
     KillResult:
       type: object
       properties:
@@ -230,7 +349,11 @@ components:
           type: string
         entryPrice:
           type: string
+        markPrice:
+          type: string
         unrealisedPnl:
+          type: string
+        leverage:
           type: string
       required:
         - positionId
@@ -248,6 +371,9 @@ components:
             $ref: "#/components/schemas/Position"
         count:
           type: number
+        positionMode:
+          type: string
+          description: Detected account position mode (ONE_WAY, HEDGE, or UNKNOWN)
       required:
         - positions
         - count
@@ -271,6 +397,16 @@ components:
         error:
           type: string
         verification:
+          type: string
+        positionId:
+          type: string
+        symbol:
+          type: string
+        amount:
+          type: string
+        leverageTarget:
+          type: number
+        positionMode:
           type: string
       required:
         - ts

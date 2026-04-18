@@ -28,19 +28,23 @@ See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and pa
 
 ## Artifacts
 
-### Bitunix Kill Switch (`artifacts/kill-switch`)
+### BTCUSDT 81x Control Panel (`artifacts/kill-switch`)
 - **URL**: `/` (root)
-- **Purpose**: Emergency mobile-first panel to instantly close Bitunix futures positions
-- **Tech**: React + Vite, Tailwind CSS, dark monospace theme
+- **Purpose**: Single-market, single-leverage isolated futures execution tool for BTCUSDT at 81x
+- **Tech**: React + Vite, dark monospace cockpit theme, mobile-first
 - **Features**:
-  - Password entry screen (stored in localStorage as `killswitch_password`)
+  - Password screen (localStorage `killswitch_password`)
   - System state badge: READY / X OPEN / EXECUTING / ERROR
-  - Real-time position count + list (polled every 10s via GET /api/positions)
-  - Per-position CLOSE button using flash close (useClosePosition mutation)
-  - Giant CLOSE ALL NOW button with confirmation dialog (useKillAll mutation)
-  - Last action timestamp from recent log
-  - Action log panel (last 5 entries, polled every 30s via GET /api/logs)
-  - Logout button
+  - Amount input (QTY in BTC)
+  - OPEN LONG 81x + OPEN SHORT 81x buttons (blocked when position exists)
+  - "CLOSE CURRENT POSITION FIRST" guard when BTCUSDT position is open
+  - Per-position CLOSE button via flash close
+  - CLOSE ALL NOW button with confirmation dialog
+  - Position mode badge (HEDGE / ONE_WAY / UNKNOWN)
+  - Leverage indicator (81x)
+  - Last action timestamp
+  - Collapsible audit log panel (last 5 entries)
+  - Logout
 
 ### API Server (`artifacts/api-server`)
 - **URL**: `/api`
@@ -48,25 +52,38 @@ See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and pa
 - **Signing**: SHA256(SHA256(`timestamp + nonce + body + secret`))
 - **Routes**:
   - `GET /api/healthz` — health check
-  - `POST /api/kill` — close ALL positions (x-key auth, cooldown lock, verify + retry)
-  - `GET /api/positions` — list open positions (x-key auth)
-  - `POST /api/positions/:positionId/close` — flash close single position (x-key auth, per-position lock)
-  - `GET /api/logs` — last 50 audit entries (x-key auth)
+  - `POST /api/trade/long` — set leverage 81 → check no existing BTCUSDT position → place market BUY → log
+  - `POST /api/trade/short` — set leverage 81 → check no existing BTCUSDT position → place market SELL → log
+  - `GET /api/positions` — list open positions + detected positionMode
+  - `POST /api/positions/:positionId/close` — flash close single position (per-position lock)
+  - `POST /api/kill` — close ALL positions (cooldown lock, verify + retry, no blind retries)
+  - `GET /api/logs` — last 50 audit entries
   - `POST /api/trigger/close` — external trigger endpoint (INTERNAL_TRIGGER_TOKEN auth, 10s staleness check)
-- **Bitunix integration**: `artifacts/api-server/src/lib/bitunix.ts`
-- **Lock/cooldown logic**: `artifacts/api-server/src/lib/cooldown.ts`
-- **Audit log**: `artifacts/api-server/src/lib/actionLog.ts` (appends to `logs/actions.jsonl`)
+- **Bitunix client** (`lib/bitunix.ts`):
+  - `getPositionMode()` — detects ONE_WAY vs HEDGE, cached 5 min
+  - `setLeverage(symbol, leverage)` — sets leverage, throws on failure
+  - `placeMarketOrder(params)` — includes `tradeSide: "OPEN"` for HEDGE/UNKNOWN mode
+  - `getOpenPositions()` — GET pending positions
+  - `closeAllPositions()`, `flashClosePosition(positionId)`
+- **Lock/cooldown** (`lib/cooldown.ts`):
+  - `trade_entry` lock — 3s window prevents double-tap on entry
+  - `__kill__` lock — 3s cooldown on CLOSE ALL
+  - Per-position lock via `position:{id}` key
 
-## Required Secrets
+## Environment Variables
 
 - `BITUNIX_API_KEY` — Bitunix futures API key (trade-only, no withdrawals)
 - `BITUNIX_API_SECRET` — Bitunix futures API secret
-- `APP_PASSWORD` — password sent as `x-key` header to authenticate all UI requests
-- `KILL_COOLDOWN` — (optional env var) cooldown in seconds between kill requests, default 3
-- `INTERNAL_TRIGGER_TOKEN` — (optional) secret token for external trigger endpoint `/api/trigger/close`
+- `APP_PASSWORD` — password sent as `x-key` header by the UI
+- `DEFAULT_SYMBOL` — (optional, default BTCUSDT)
+- `DEFAULT_LEVERAGE` — (optional, default 81)
+- `KILL_COOLDOWN` — (optional, default 3) cooldown seconds between CLOSE ALL calls
+- `INTERNAL_TRIGGER_TOKEN` — (optional) secret token for `/api/trigger/close` external endpoint
 
-## Execution rules
-- `/kill` hot path: authenticate → lock → call Bitunix → verify positions → retry once if open → log → return
-- No blind retries: only retry close-all if verification shows positions still open
+## Operational rules
+- Block new BTCUSDT entries if any BTCUSDT position already exists (returns 409)
+- Set leverage before every entry order; abort if leverage set fails
+- No blind retries: only retry CLOSE ALL if verification confirms positions still open
 - Per-position lock prevents duplicate flash-close requests within 1 second
 - All secrets stay server-side only — never exposed to browser
+- Position mode detected lazily and cached; includestradeSide: "OPEN" in hedge and unknown modes

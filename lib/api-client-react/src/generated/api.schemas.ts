@@ -9,6 +9,22 @@ export interface HealthStatus {
   status: string;
 }
 
+/**
+ * Trade entry request body
+ */
+export interface TradeBody {
+  /** Order quantity in base coin (BTC). Example "0.001". */
+  amount: string;
+}
+
+export interface TradeResult {
+  ok: boolean;
+  orderId?: string;
+  symbol: string;
+  side: string;
+  durationMs: number;
+}
+
 export interface KillResult {
   ok: boolean;
   remaining: number;
@@ -27,12 +43,16 @@ export interface Position {
   side: string;
   size: string;
   entryPrice: string;
+  markPrice?: string;
   unrealisedPnl: string;
+  leverage?: string;
 }
 
 export interface PositionsResult {
   positions: Position[];
   count: number;
+  /** Detected account position mode (ONE_WAY, HEDGE, or UNKNOWN) */
+  positionMode?: string;
 }
 
 export interface LogEntry {
@@ -45,6 +65,11 @@ export interface LogEntry {
   durationMs?: number;
   error?: string;
   verification?: string;
+  positionId?: string;
+  symbol?: string;
+  amount?: string;
+  leverageTarget?: number;
+  positionMode?: string;
 }
 
 export interface LogsResult {

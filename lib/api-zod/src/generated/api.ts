@@ -16,6 +16,46 @@ export const HealthCheckResponse = zod.object({
 });
 
 /**
+ * Checks for existing BTCUSDT position, sets leverage to 81, submits market BUY order. Returns 409 if a position already exists.
+ * @summary Open BTCUSDT long at market with 81x leverage
+ */
+export const TradeLongBody = zod
+  .object({
+    amount: zod
+      .string()
+      .describe('Order quantity in base coin (BTC). Example \"0.001\".'),
+  })
+  .describe("Trade entry request body");
+
+export const TradeLongResponse = zod.object({
+  ok: zod.boolean(),
+  orderId: zod.string().optional(),
+  symbol: zod.string(),
+  side: zod.string(),
+  durationMs: zod.number(),
+});
+
+/**
+ * Checks for existing BTCUSDT position, sets leverage to 81, submits market SELL order. Returns 409 if a position already exists.
+ * @summary Open BTCUSDT short at market with 81x leverage
+ */
+export const TradeShortBody = zod
+  .object({
+    amount: zod
+      .string()
+      .describe('Order quantity in base coin (BTC). Example \"0.001\".'),
+  })
+  .describe("Trade entry request body");
+
+export const TradeShortResponse = zod.object({
+  ok: zod.boolean(),
+  orderId: zod.string().optional(),
+  symbol: zod.string(),
+  side: zod.string(),
+  durationMs: zod.number(),
+});
+
+/**
  * Immediately closes all open futures positions on Bitunix with retry and verification
  * @summary Close all open positions
  */
@@ -26,7 +66,7 @@ export const KillAllResponse = zod.object({
 });
 
 /**
- * Returns all currently open futures positions on Bitunix
+ * Returns all currently open futures positions on Bitunix, including detected position mode
  * @summary Get open positions
  */
 export const GetPositionsResponse = zod.object({
@@ -37,10 +77,16 @@ export const GetPositionsResponse = zod.object({
       side: zod.string(),
       size: zod.string(),
       entryPrice: zod.string(),
+      markPrice: zod.string().optional(),
       unrealisedPnl: zod.string(),
+      leverage: zod.string().optional(),
     }),
   ),
   count: zod.number(),
+  positionMode: zod
+    .string()
+    .optional()
+    .describe("Detected account position mode (ONE_WAY, HEDGE, or UNKNOWN)"),
 });
 
 /**
@@ -73,6 +119,11 @@ export const GetLogsResponse = zod.object({
       durationMs: zod.number().optional(),
       error: zod.string().optional(),
       verification: zod.string().optional(),
+      positionId: zod.string().optional(),
+      symbol: zod.string().optional(),
+      amount: zod.string().optional(),
+      leverageTarget: zod.number().optional(),
+      positionMode: zod.string().optional(),
     }),
   ),
 });

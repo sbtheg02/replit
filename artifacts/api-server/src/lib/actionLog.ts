@@ -14,6 +14,11 @@ export interface LogEntry {
   positionId?: string;
   triggerPrice?: number;
   triggerSymbol?: string;
+  // Trade entry fields
+  symbol?: string;
+  amount?: string;
+  leverageTarget?: number;
+  positionMode?: string;
 }
 
 const LOG_DIR = path.resolve("logs");
