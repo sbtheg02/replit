@@ -262,7 +262,7 @@ interface KlineBar {
   vol: number;
 }
 
-const KLINE_INTERVALS = ["3min", "1h", "2h", "6h"] as const;
+const KLINE_INTERVALS = ["3min", "15min", "1h", "6h"] as const;
 type KlineInterval = (typeof KLINE_INTERVALS)[number];
 
 function computeHeikinAshi(bars: KlineBar[]): KlineBar[] {
@@ -609,9 +609,9 @@ function MainApp() {
 
   // ── Chart data — display count per timeframe; fetch extra for HA warmup
   const chartDisplayCount =
-    chartInterval === "3min" ? 15 :
-    chartInterval === "1h"   ? 12 :
-    chartInterval === "2h"   ? 10 : 8;
+    chartInterval === "3min"  ? 15 :
+    chartInterval === "15min" ? 15 :
+    chartInterval === "1h"    ? 12 : 8;
   const klineBars = useKlines(selectedSymbol, chartInterval, token, chartDisplayCount + 20);
   const countdown1h = use1hCountdown();
 
