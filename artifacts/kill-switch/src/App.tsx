@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import {
-  useGetPositions,
+  useGetAccount,
+  useGetSymbolInfo,
   useGetLogs,
   useKillAll,
   useClosePosition,
@@ -10,25 +11,145 @@ import {
   useTradeShort,
   useSetLeverage,
   useAdjustMargin,
-  getGetPositionsQueryKey,
+  getGetSymbolInfoQueryKey,
+  getGetAccountQueryKey,
   getGetLogsQueryKey,
 } from "@workspace/api-client-react";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Lock, Loader2, X, Terminal, AlertTriangle, ChevronDown, ChevronUp } from "lucide-react";
+import { Lock, Loader2, X, Terminal, AlertTriangle, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
+
+// ─── Constants ───────────────────────────────────────────────────────────────
+
+const FAVORITES: string[] = [
+  "BTCUSDT",
+  "ETHUSDT",
+  "BNBUSDT",
+  "XRPUSDT",
+  "SOLUSDT",
+  "TRADOORUSDT",
+  "MYXUSDT",
+  "ORDIUSDT",
+];
 
 const VALID_LEVERAGES = [71, 77, 81, 85] as const;
 type ValidLeverage = (typeof VALID_LEVERAGES)[number];
 
+const BITUNIX_WS = "wss://fapi.bitunix.com/public";
+
+function shortSymbol(s: string) {
+  return s.replace("USDT", "");
+}
+
+function fmtPrice(p: string | null | undefined) {
+  if (!p) return "—";
+  const n = parseFloat(p);
+  if (isNaN(n)) return p;
+  // Format large numbers with commas, 2-4 decimals depending on magnitude
+  if (n >= 1000) return n.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+  if (n >= 1) return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  return n.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 6 });
+}
+
+function fmtUsdt(v: string | null | undefined) {
+  if (!v) return "0.00";
+  const n = parseFloat(v);
+  if (isNaN(n)) return v;
+  if (Math.abs(n) >= 1000) return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return n.toFixed(2);
+}
+
 const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: false, refetchOnWindowFocus: false },
-  },
+  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });
+
+// ─── Live Price via Bitunix WebSocket ────────────────────────────────────────
+
+function useMarketPrice(symbol: string): { price: string | null; connected: boolean } {
+  const [price, setPrice] = useState<string | null>(null);
+  const [connected, setConnected] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    setPrice(null);
+    setConnected(false);
+
+    const connect = () => {
+      if (!mountedRef.current) return;
+
+      const ws = new WebSocket(BITUNIX_WS);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (!mountedRef.current) { ws.close(); return; }
+        setConnected(true);
+        ws.send(
+          JSON.stringify({
+            op: "subscribe",
+            args: [{ instType: "FUTURES", channel: "MarketPrice", instId: symbol }],
+          }),
+        );
+      };
+
+      ws.onmessage = (e) => {
+        if (!mountedRef.current) return;
+        try {
+          const msg = JSON.parse(e.data as string);
+          // Handle various Bitunix WS message shapes
+          const d = msg.data;
+          let p: string | undefined;
+          if (Array.isArray(d) && d[0]) {
+            p = d[0].price ?? d[0].markPrice ?? d[0].lastPrice ?? d[0].indexPrice;
+          } else if (d && typeof d === "object") {
+            p = (d as Record<string, unknown>).price as string
+              ?? (d as Record<string, unknown>).markPrice as string
+              ?? (d as Record<string, unknown>).lastPrice as string;
+          }
+          // Also check top-level fields some Bitunix channels use
+          if (!p) p = msg.price ?? msg.markPrice ?? msg.lastPrice;
+          if (p) setPrice(String(p));
+        } catch { /* ignore parse errors */ }
+      };
+
+      ws.onerror = () => {
+        setConnected(false);
+      };
+
+      ws.onclose = () => {
+        setConnected(false);
+        if (mountedRef.current) {
+          reconnectRef.current = setTimeout(connect, 3500);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(reconnectRef.current);
+      wsRef.current?.close();
+    };
+  }, [symbol]);
+
+  return { price, connected };
+}
+
+// ─── Password Screen ──────────────────────────────────────────────────────────
 
 function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [password, setPassword] = useState("");
@@ -48,14 +169,15 @@ function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
           <div className="flex items-center justify-center mb-2">
             <Lock className="h-12 w-12 text-[#888]" strokeWidth={1.5} />
           </div>
-          <CardTitle className="text-center text-xl tracking-widest text-[#e5e5e5] uppercase">System Locked</CardTitle>
+          <CardTitle className="text-center text-xl tracking-widest text-[#e5e5e5] uppercase">
+            System Locked
+          </CardTitle>
         </CardHeader>
         <CardContent className="pt-6">
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
-              <label htmlFor="password" className="text-xs tracking-wider text-[#888] uppercase">Access Key</label>
+              <label className="text-xs tracking-wider text-[#888] uppercase">Access Key</label>
               <Input
-                id="password"
                 type="password"
                 value={password}
                 onChange={(e) => { setPassword(e.target.value); setError(""); }}
@@ -63,7 +185,7 @@ function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
                 autoFocus
                 autoComplete="off"
               />
-              {error && <p className="text-red-500 text-xs text-center mt-2">{error}</p>}
+              {error && <p className="text-red-500 text-xs text-center">{error}</p>}
             </div>
             <Button type="submit" className="w-full h-14 tracking-widest uppercase text-base bg-[#333] text-white hover:bg-[#444] border border-[#444]">
               Initialize
@@ -75,13 +197,13 @@ function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   );
 }
 
-// ─── Margin Modal ────────────────────────────────────────────────────────────
+// ─── Margin Modal ─────────────────────────────────────────────────────────────
 
 interface MarginModalState {
   positionId: string;
+  symbol: string;
   side: string;
   currentMargin: string;
-  marginRate: string;
 }
 
 function MarginModal({
@@ -102,26 +224,24 @@ function MarginModal({
     request: { headers: { "x-key": token } },
     mutation: {
       onSuccess: () => {
-        toast.success(`Margin ${tab === "ADD" ? "increased" : "reduced"} — refreshing position.`);
+        toast.success(`Margin ${tab === "ADD" ? "increased" : "reduced"} — verified.`);
         setAmount("");
         onSuccess();
         onClose();
       },
-      onError: (err: any) => {
-        toast.error(`Margin error: ${err.message || "Unknown error"}`);
+      onError: (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(`Margin error: ${msg}`);
       },
     },
   });
 
   const handleConfirm = () => {
     const val = parseFloat(amount);
-    if (isNaN(val) || val <= 0) {
-      toast.error("Enter a valid positive USDT amount.");
-      return;
-    }
+    if (isNaN(val) || val <= 0) { toast.error("Enter a valid positive USDT amount."); return; }
     adjustMargin.mutate({
       positionId: state.positionId,
-      data: { amount: String(val), type: tab, side: state.side },
+      data: { amount: String(val), type: tab, side: state.side, symbol: state.symbol },
     });
   };
 
@@ -131,12 +251,9 @@ function MarginModal({
         <DialogHeader>
           <DialogTitle className="tracking-widest uppercase text-sm">Adjust Margin</DialogTitle>
           <DialogDescription className="text-[#666] font-mono text-xs">
-            {state.side.toUpperCase()} · Current margin: {state.currentMargin || "—"} USDT
-            {state.marginRate ? ` · Rate: ${state.marginRate}` : ""}
+            {state.symbol} · {state.side.toUpperCase()} · Current: {state.currentMargin || "—"} USDT
           </DialogDescription>
         </DialogHeader>
-
-        {/* Tabs */}
         <div className="flex gap-2 mt-2">
           {(["ADD", "REDUCE"] as const).map((t) => (
             <button
@@ -154,8 +271,6 @@ function MarginModal({
             </button>
           ))}
         </div>
-
-        {/* Amount input */}
         <div className="space-y-1 mt-3">
           <label className="text-[10px] tracking-widest text-[#666] uppercase">Amount (USDT)</label>
           <div className="relative">
@@ -168,13 +283,11 @@ function MarginModal({
               className="h-14 text-xl font-mono tracking-widest border-[#333] bg-black/50 text-white pr-16 focus-visible:ring-1 focus-visible:ring-[#666] focus-visible:ring-offset-0 placeholder:text-[#333]"
               autoFocus
             />
-            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] text-xs font-bold tracking-widest">USDT</span>
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] text-xs font-bold">USDT</span>
           </div>
         </div>
-
         <DialogFooter className="mt-4 flex gap-2">
           <Button
-            type="button"
             variant="outline"
             onClick={onClose}
             disabled={adjustMargin.isPending}
@@ -183,13 +296,12 @@ function MarginModal({
             CANCEL
           </Button>
           <Button
-            type="button"
             onClick={handleConfirm}
             disabled={adjustMargin.isPending || !amount.trim()}
             className={`flex-1 font-mono tracking-widest font-bold ${
               tab === "ADD"
-                ? "bg-[#16a34a] hover:bg-[#15803d] text-white border-[#15803d]"
-                : "bg-[#dc2626] hover:bg-[#b91c1c] text-white border-[#b91c1c]"
+                ? "bg-[#16a34a] hover:bg-[#15803d] text-white"
+                : "bg-[#dc2626] hover:bg-[#b91c1c] text-white"
             }`}
           >
             {adjustMargin.isPending ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : "CONFIRM"}
@@ -200,12 +312,17 @@ function MarginModal({
   );
 }
 
-// ─── Main App ────────────────────────────────────────────────────────────────
+// ─── Main App ─────────────────────────────────────────────────────────────────
 
 function MainApp() {
   const client = useQueryClient();
   const token = localStorage.getItem("killswitch_password") || "";
 
+  // ── Symbol & price state
+  const [selectedSymbol, setSelectedSymbol] = useState("BTCUSDT");
+  const { price, connected: wsConnected } = useMarketPrice(selectedSymbol);
+
+  // ── UI state
   const [amount, setAmount] = useState("");
   const [selectedLeverage, setSelectedLeverage] = useState<ValidLeverage>(81);
   const [isSettingLev, setIsSettingLev] = useState(false);
@@ -214,26 +331,28 @@ function MainApp() {
   const [lastError, setLastError] = useState<string | null>(null);
   const [verifyWarning, setVerifyWarning] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(true);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [marginModal, setMarginModal] = useState<MarginModalState | null>(null);
 
-  useEffect(() => {
-    if (!lastError) return;
-    const timer = setTimeout(() => setLastError(null), 10000);
-    return () => clearTimeout(timer);
-  }, [lastError]);
-
-  useEffect(() => {
-    if (!verifyWarning) return;
-    const timer = setTimeout(() => setVerifyWarning(null), 30000);
-    return () => clearTimeout(timer);
-  }, [verifyWarning]);
-
-  const { data: positionsData, isError: isPositionsError, error: positionsError } = useGetPositions({
+  // ── Data queries
+  const {
+    data: symbolData,
+    isLoading: symbolLoading,
+    refetch: refetchSymbol,
+  } = useGetSymbolInfo(selectedSymbol, {
     request: { headers: { "x-key": token } },
     query: {
-      queryKey: getGetPositionsQueryKey(),
+      queryKey: getGetSymbolInfoQueryKey(selectedSymbol),
       refetchInterval: 5000,
+    },
+  });
+
+  const { data: accountData, refetch: refetchAccount } = useGetAccount({
+    request: { headers: { "x-key": token } },
+    query: {
+      queryKey: getGetAccountQueryKey(),
+      refetchInterval: 15000,
     },
   });
 
@@ -245,29 +364,60 @@ function MainApp() {
     },
   });
 
+  // ── Sync selected leverage with what Bitunix reports when symbol changes
+  useEffect(() => {
+    if (!symbolData?.leverage) return;
+    const lev = Number(symbolData.leverage);
+    if (!lev) return;
+    // Snap to nearest valid option
+    const closest = (VALID_LEVERAGES as readonly number[]).reduce((a, b) =>
+      Math.abs(b - lev) < Math.abs(a - lev) ? b : a,
+    ) as ValidLeverage;
+    setSelectedLeverage(closest);
+  }, [symbolData?.leverage, selectedSymbol]);
+
+  // ── Error auto-clear
+  useEffect(() => {
+    if (!lastError) return;
+    const t = setTimeout(() => setLastError(null), 10000);
+    return () => clearTimeout(t);
+  }, [lastError]);
+
+  useEffect(() => {
+    if (!verifyWarning) return;
+    const t = setTimeout(() => setVerifyWarning(null), 30000);
+    return () => clearTimeout(t);
+  }, [verifyWarning]);
+
   const handleLogout = useCallback(() => {
     localStorage.removeItem("killswitch_password");
     window.location.reload();
   }, []);
 
-  useEffect(() => {
-    if (isPositionsError) {
-      const errMsg = (positionsError as any)?.message?.toLowerCase() || "";
-      if (errMsg.includes("unauthorized") || errMsg.includes("401") || errMsg.includes("forbidden") || errMsg.includes("403")) {
-        handleLogout();
-      }
-    }
-  }, [isPositionsError, positionsError, handleLogout]);
+  const handleSwitchSymbol = (sym: string) => {
+    setSelectedSymbol(sym);
+    setLastError(null);
+    setVerifyWarning(null);
+    // Immediate refetch for the new symbol
+    setTimeout(() => client.invalidateQueries({ queryKey: getGetSymbolInfoQueryKey(sym) }), 0);
+  };
 
-  // Leverage — standalone setter
+  const invalidateAll = useCallback(() => {
+    client.invalidateQueries({ queryKey: getGetSymbolInfoQueryKey(selectedSymbol) });
+    client.invalidateQueries({ queryKey: getGetAccountQueryKey() });
+    client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+  }, [client, selectedSymbol]);
+
+  // ── Leverage setter
   const setLevHook = useSetLeverage({
     request: { headers: { "x-key": token } },
     mutation: {
       onSuccess: (data) => {
-        toast.success(`Leverage set to ${data.leverage}x on exchange.`);
+        toast.success(`${data.symbol} leverage → ${data.leverage}x`);
+        client.invalidateQueries({ queryKey: getGetSymbolInfoQueryKey(selectedSymbol) });
       },
-      onError: (err: any) => {
-        setLastError(`Leverage error: ${err.message || "Unknown error"}`);
+      onError: (err: unknown) => {
+        setLastError(`Leverage error: ${err instanceof Error ? err.message : String(err)}`);
       },
       onSettled: () => setIsSettingLev(false),
     },
@@ -276,10 +426,10 @@ function MainApp() {
   const handleSetLeverage = (lev: ValidLeverage) => {
     setSelectedLeverage(lev);
     setIsSettingLev(true);
-    setLevHook.mutate({ data: { leverage: lev } });
+    setLevHook.mutate({ data: { leverage: lev, symbol: selectedSymbol } });
   };
 
-  // Kill all
+  // ── Kill all
   const killAll = useKillAll({
     request: { headers: { "x-key": token } },
     mutation: {
@@ -287,79 +437,72 @@ function MainApp() {
         setIsConfirmOpen(false);
         setLastError(null);
         if (data.status === "STILL_OPEN") {
-          setVerifyWarning(`STILL OPEN — Bitunix reports ${data.remaining ?? "unknown"} position(s) remaining. Verify on exchange directly.`);
+          setVerifyWarning(`STILL OPEN — ${data.remaining ?? "?"} position(s) remain. Verify on exchange.`);
         } else {
           setVerifyWarning(null);
-          toast.success("All positions closed — confirmed flat by Bitunix.");
+          toast.success(`${selectedSymbol} — confirmed flat.`);
         }
-        client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
-        client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+        invalidateAll();
       },
-      onError: (err: any) => {
+      onError: (err: unknown) => {
         setIsConfirmOpen(false);
-        setLastError(`Close All Error: ${err.message || "Unknown error"}`);
-        client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+        setLastError(`Close All Error: ${err instanceof Error ? err.message : String(err)}`);
+        invalidateAll();
       },
     },
   });
 
-  // Close single position
+  // ── Close single position
   const closePosition = useClosePosition({
     request: { headers: { "x-key": token } },
     mutation: {
-      onMutate: (vars) => {
-        setClosingIds((prev) => new Set(prev).add(vars.positionId));
-        setLastError(null);
-      },
+      onMutate: (vars) => { setClosingIds((prev) => new Set(prev).add(vars.positionId)); },
       onSuccess: (data, vars) => {
         setClosingIds((prev) => { const n = new Set(prev); n.delete(vars.positionId); return n; });
         if (data.status === "STILL_OPEN") {
-          setVerifyWarning(`Position ${vars.positionId.substring(0, 10)}... still appears on Bitunix. Verify on exchange.`);
+          setVerifyWarning(`Position still open on Bitunix — verify manually.`);
         } else {
           setVerifyWarning(null);
-          toast.success("Position closed — confirmed by Bitunix.");
+          toast.success("Position closed — confirmed.");
         }
-        client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
-        client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+        invalidateAll();
       },
-      onError: (err: any, vars) => {
+      onError: (err: unknown, vars) => {
         setClosingIds((prev) => { const n = new Set(prev); n.delete(vars.positionId); return n; });
-        setLastError(`Close Error: ${err.message || "Unknown error"}`);
+        setLastError(`Close Error: ${err instanceof Error ? err.message : String(err)}`);
       },
     },
   });
 
-  // Open Long
+  // ── Open Long
   const tradeLong = useTradeLong({
     request: { headers: { "x-key": token } },
     mutation: {
       onMutate: () => { setIsTrading(true); setLastError(null); },
       onSuccess: () => {
-        toast.success(`Long opened at ${selectedLeverage}x`);
-        client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
-        client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+        toast.success(`${selectedSymbol} long opened at ${selectedLeverage}x`);
+        invalidateAll();
       },
-      onError: (err: any) => {
-        const msg = err.message || "Unknown error";
-        setLastError(msg.includes("409") ? "CLOSE CURRENT POSITION FIRST" : `Trade Error: ${msg}`);
+      onError: (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLastError(msg.includes("409") || msg.includes("Existing") ? "CLOSE CURRENT POSITION FIRST" : `Trade Error: ${msg}`);
       },
       onSettled: () => setIsTrading(false),
     },
   });
 
-  // Open Short
+  // ── Open Short
   const tradeShort = useTradeShort({
     request: { headers: { "x-key": token } },
     mutation: {
       onMutate: () => { setIsTrading(true); setLastError(null); },
       onSuccess: () => {
-        toast.success(`Short opened at ${selectedLeverage}x`);
-        client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
-        client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+        toast.success(`${selectedSymbol} short opened at ${selectedLeverage}x`);
+        invalidateAll();
       },
-      onError: (err: any) => {
-        const msg = err.message || "Unknown error";
-        setLastError(msg.includes("409") ? "CLOSE CURRENT POSITION FIRST" : `Trade Error: ${msg}`);
+      onError: (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLastError(msg.includes("409") || msg.includes("Existing") ? "CLOSE CURRENT POSITION FIRST" : `Trade Error: ${msg}`);
       },
       onSettled: () => setIsTrading(false),
     },
@@ -367,60 +510,224 @@ function MainApp() {
 
   const handleTrade = (side: "long" | "short") => {
     const val = parseFloat(amount);
-    if (isNaN(val) || val <= 0) { setLastError("Enter a valid positive BTC quantity"); return; }
-    const body = { amount, leverage: selectedLeverage };
+    if (isNaN(val) || val <= 0) { setLastError("Enter a valid BTC quantity"); return; }
+    const body = { amount, leverage: selectedLeverage, symbol: selectedSymbol };
     if (side === "long") tradeLong.mutate({ data: body });
     else tradeShort.mutate({ data: body });
   };
 
-  const openCount = positionsData?.count ?? 0;
+  // ── Derived state
+  const pos = symbolData?.position ?? null;
+  const hasPosition = !!pos;
   const isExecuting = killAll.isPending || isTrading || closingIds.size > 0;
-  const hasPositions = openCount > 0;
+  const isTradeDisabled = isTrading || hasPosition || !amount.trim();
+  const isLong = pos?.side?.toUpperCase() === "LONG";
+  const pnl = parseFloat(pos?.unrealizedPNL ?? "0");
+  const isPnlPos = pnl >= 0;
+  const isClosing = pos ? closingIds.has(pos.positionId ?? "") : false;
 
-  let statusText = "READY";
-  let statusColor = "text-[#888]";
-  let statusBorder = "border-[#333]";
-  let statusBg = "bg-transparent";
-  if (lastError) { statusText = "ERROR"; statusColor = "text-red-500"; statusBorder = "border-red-500"; statusBg = "bg-red-500/10"; }
-  else if (isExecuting) { statusText = "EXECUTING"; statusColor = "text-amber-500"; statusBorder = "border-amber-500"; statusBg = "bg-amber-500/10 animate-pulse"; }
-  else if (hasPositions) { statusText = `${openCount} OPEN`; statusColor = "text-amber-500"; statusBorder = "border-amber-500"; statusBg = "bg-amber-500/10"; }
-
-  const isTradeDisabled = isTrading || hasPositions || !amount.trim();
+  // ── Price change color (simple: just show price, no prev tracking needed)
+  const priceColor = "text-white";
 
   return (
-    <div className="min-h-[100dvh] bg-[#0a0a0a] text-[#e5e5e5] flex flex-col font-mono selection:bg-white/20">
-      {/* Header */}
-      <header className="flex-none p-4 flex items-center justify-between border-b border-[#333] bg-[#0a0a0a] sticky top-0 z-10">
-        <div className="flex items-center gap-3">
-          <Terminal className="h-5 w-5 text-[#888]" />
-          <span className="font-bold tracking-widest text-sm text-white">BTCUSDT Control</span>
+    <div className="min-h-[100dvh] bg-[#0a0a0a] text-[#e5e5e5] flex flex-col font-mono">
+
+      {/* ── Sticky Header ───────────────────────── */}
+      <header className="flex-none sticky top-0 z-20 bg-[#0a0a0a] border-b border-[#222]">
+        {/* Top row: title + WS indicator + logout */}
+        <div className="flex items-center justify-between px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Terminal className="h-4 w-4 text-[#888]" />
+            <span className="font-bold tracking-widest text-sm text-white">Bitunix Futures</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className={`w-2 h-2 rounded-full ${wsConnected ? "bg-[#4ade80]" : "bg-[#dc2626] animate-pulse"}`} title={wsConnected ? "WS connected" : "WS reconnecting"} />
+            <button
+              onClick={() => { refetchSymbol(); refetchAccount(); }}
+              className="p-1 text-[#555] hover:text-[#aaa] transition-colors"
+              title="Refresh data"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+            <button
+              onClick={handleLogout}
+              className="text-[10px] text-[#555] hover:text-[#aaa] tracking-widest"
+            >
+              EXIT
+            </button>
+          </div>
         </div>
-        <div className="bg-[#333] text-[10px] font-bold px-2 py-1 rounded tracking-widest">
-          ISOLATED FUTURES
+
+        {/* Favorites strip */}
+        <div className="overflow-x-auto scrollbar-none pb-2 px-4">
+          <div className="flex gap-2 w-max">
+            {FAVORITES.map((sym) => {
+              const isActive = sym === selectedSymbol;
+              return (
+                <button
+                  key={sym}
+                  onClick={() => handleSwitchSymbol(sym)}
+                  className={`px-3 py-1.5 text-xs font-bold tracking-wider rounded border shrink-0 transition-colors ${
+                    isActive
+                      ? "bg-white text-black border-white"
+                      : "bg-transparent text-[#888] border-[#333] hover:border-[#666] hover:text-[#ccc]"
+                  }`}
+                >
+                  {shortSymbol(sym)}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col p-4 gap-5 max-w-xl mx-auto w-full">
+      <main className="flex-1 flex flex-col p-4 gap-4 max-w-xl mx-auto w-full pb-10">
 
-        {/* Status Row */}
-        <div className="flex items-center gap-3 mt-1">
-          <div className={`px-4 py-2 border rounded font-bold tracking-widest text-sm ${statusColor} ${statusBorder} ${statusBg} flex-1 text-center`}>
-            {statusText}
+        {/* ── Current Pair Card ─────────────────── */}
+        <div className="border border-[#333] rounded bg-[#111] p-4">
+          {/* Symbol + status row */}
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <span className="text-lg font-bold tracking-wider text-white">{selectedSymbol}</span>
+              {hasPosition ? (
+                <span className={`text-[10px] px-2 py-0.5 rounded font-bold tracking-widest ${isLong ? "bg-[#16a34a]/20 text-[#4ade80] border border-[#16a34a]/50" : "bg-[#dc2626]/20 text-[#f87171] border border-[#dc2626]/50"}`}>
+                  {(pos!.side ?? "").toUpperCase()}
+                </span>
+              ) : (
+                <span className="text-[10px] px-2 py-0.5 rounded font-bold tracking-widest text-[#555] border border-[#333]">FLAT</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 text-right">
+              {symbolData?.marginMode && (
+                <span className="text-[10px] text-[#666] tracking-widest border border-[#333] px-1.5 py-0.5 rounded">{symbolData.marginMode}</span>
+              )}
+            </div>
           </div>
-          {positionsData?.positionMode && (
-            <div className={`px-3 py-2 border rounded font-bold tracking-widest text-xs whitespace-nowrap ${
-              positionsData.positionMode === "UNKNOWN"
-                ? "border-amber-500 text-amber-500 bg-amber-500/10"
-                : "border-[#333] text-[#888]"
-            }`}>
-              {positionsData.positionMode}
+
+          {/* Live price */}
+          <div className="mb-3">
+            {symbolLoading && !price ? (
+              <div className="h-10 flex items-center">
+                <Loader2 className="w-5 h-5 animate-spin text-[#555]" />
+              </div>
+            ) : (
+              <div className={`text-4xl font-bold tracking-tight tabular-nums ${priceColor}`}>
+                {fmtPrice(price)}
+                <span className="text-sm text-[#666] ml-2 font-normal">USDT</span>
+              </div>
+            )}
+          </div>
+
+          {/* Position details (if open) */}
+          {hasPosition && pos && (
+            <div className="border-t border-[#222] pt-3 mt-1 space-y-2">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm">
+                <div>
+                  <div className="text-[#555] text-[10px] tracking-widest">SIZE (BTC)</div>
+                  <div className="font-bold">{pos.qty}</div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[#555] text-[10px] tracking-widest">PNL (USDT)</div>
+                  <div className={`font-bold ${isPnlPos ? "text-[#4ade80]" : "text-[#f87171]"}`}>
+                    {isPnlPos ? "+" : ""}{fmtUsdt(pos.unrealizedPNL)}
+                  </div>
+                </div>
+                {pos.entryPrice && (
+                  <div>
+                    <div className="text-[#555] text-[10px] tracking-widest">ENTRY (USDT)</div>
+                    <div className="text-[#ccc]">{fmtPrice(pos.entryPrice)}</div>
+                  </div>
+                )}
+                {pos.margin && (
+                  <div className="text-right">
+                    <div className="text-[#555] text-[10px] tracking-widest">MARGIN (USDT)</div>
+                    <div className="text-[#ccc]">{fmtUsdt(pos.margin)}</div>
+                  </div>
+                )}
+                {pos.liqPrice && (
+                  <div className="col-span-2">
+                    <div className="text-[#555] text-[10px] tracking-widest">LIQ PRICE (USDT)</div>
+                    <div className="text-amber-500 font-bold">{fmtPrice(pos.liqPrice)}</div>
+                  </div>
+                )}
+              </div>
+
+              {/* Position actions */}
+              <div className="flex gap-2 pt-1">
+                <button
+                  disabled={isClosing || isExecuting}
+                  onClick={() => closePosition.mutate({ positionId: pos.positionId ?? "", data: { symbol: selectedSymbol } })}
+                  className="flex-1 h-10 text-sm font-bold tracking-widest border border-[#444] rounded hover:bg-[#333] disabled:opacity-50 transition-colors"
+                >
+                  {isClosing ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : "CLOSE POSITION"}
+                </button>
+                <button
+                  disabled={isExecuting}
+                  onClick={() => setMarginModal({ positionId: pos.positionId ?? "", symbol: selectedSymbol, side: pos.side ?? "LONG", currentMargin: pos.margin ?? "" })}
+                  className="h-10 px-4 text-xs font-bold tracking-widest border border-[#333] rounded hover:bg-[#222] disabled:opacity-40 transition-colors"
+                >
+                  MARGIN
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Leverage badge */}
+          {symbolData?.leverage ? (
+            <div className="mt-2 text-[10px] text-[#555] tracking-widest">
+              EXCHANGE LEV: {symbolData.leverage}x
+            </div>
+          ) : null}
+        </div>
+
+        {/* ── Account Card (collapsible) ─────────── */}
+        <div className="border border-[#333] rounded bg-[#111] overflow-hidden">
+          <button
+            onClick={() => setAccountOpen((v) => !v)}
+            className="w-full px-4 py-3 flex justify-between items-center hover:bg-[#1a1a1a] transition-colors"
+          >
+            <div className="flex items-center gap-3">
+              <span className="text-[10px] font-bold tracking-widest text-[#888]">ACCOUNT · USDT</span>
+              {accountData && (
+                <span className="text-sm font-bold text-white">
+                  {fmtUsdt(accountData.balance)}
+                </span>
+              )}
+            </div>
+            {accountOpen ? <ChevronUp className="w-4 h-4 text-[#555]" /> : <ChevronDown className="w-4 h-4 text-[#555]" />}
+          </button>
+          {accountOpen && accountData && (
+            <div className="px-4 pb-4 grid grid-cols-2 gap-3 border-t border-[#222] pt-3 text-sm">
+              <div>
+                <div className="text-[#555] text-[10px] tracking-widest">AVAILABLE (USDT)</div>
+                <div className="font-bold text-[#4ade80]">{fmtUsdt(accountData.available)}</div>
+              </div>
+              <div className="text-right">
+                <div className="text-[#555] text-[10px] tracking-widest">EQUITY (USDT)</div>
+                <div className="font-bold text-white">{fmtUsdt(accountData.balance)}</div>
+              </div>
+              <div>
+                <div className="text-[#555] text-[10px] tracking-widest">FROZEN (USDT)</div>
+                <div className="text-[#ccc]">{fmtUsdt(accountData.frozen)}</div>
+              </div>
+              <div className="text-right">
+                <div className="text-[#555] text-[10px] tracking-widest">UNREALIZED PNL</div>
+                <div className={parseFloat(accountData.unrealizedPNL ?? "0") >= 0 ? "text-[#4ade80]" : "text-[#f87171]"}>
+                  {parseFloat(accountData.unrealizedPNL ?? "0") >= 0 ? "+" : ""}
+                  {fmtUsdt(accountData.unrealizedPNL)}
+                </div>
+              </div>
+              <div className="col-span-2">
+                <div className="text-[#555] text-[10px] tracking-widest">MODE</div>
+                <div className="text-[#888]">{accountData.positionMode}</div>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Verify Warning */}
+        {/* ── Verify Warning ────────────────────── */}
         {verifyWarning && (
-          <div className="bg-amber-500/10 border border-amber-500 text-amber-400 p-3 rounded text-xs font-bold flex justify-between items-start gap-2 break-all tracking-wide">
+          <div className="bg-amber-500/10 border border-amber-500 text-amber-400 p-3 rounded text-xs font-bold flex justify-between items-start gap-2">
             <div className="flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>VERIFY: {verifyWarning}</span>
@@ -431,9 +738,19 @@ function MainApp() {
           </div>
         )}
 
-        {/* ── Leverage Selection ─────────────────────────────────── */}
+        {/* ── Error Banner ──────────────────────── */}
+        {lastError && (
+          <div className="bg-red-500/10 border border-red-500/30 text-red-500 p-3 rounded text-sm font-bold flex justify-between items-center">
+            <span>ERR: {lastError}</span>
+            <button onClick={() => setLastError(null)} className="p-1 hover:bg-red-500/20 rounded">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* ── Leverage Selection ────────────────── */}
         <div className="space-y-2">
-          <label className="text-xs font-bold tracking-widest text-[#888]">LEVERAGE</label>
+          <label className="text-[10px] font-bold tracking-widest text-[#888]">LEVERAGE</label>
           <div className="grid grid-cols-4 gap-2">
             {VALID_LEVERAGES.map((lev) => {
               const isSelected = selectedLeverage === lev;
@@ -446,7 +763,7 @@ function MainApp() {
                     isSelected
                       ? "bg-white text-black border-white"
                       : "bg-transparent text-[#888] border-[#333] hover:border-[#666] hover:text-[#ccc]"
-                  } disabled:opacity-40 disabled:cursor-not-allowed`}
+                  } disabled:opacity-40`}
                 >
                   {isSettingLev && isSelected
                     ? <Loader2 className="w-3 h-3 animate-spin mx-auto" />
@@ -457,9 +774,9 @@ function MainApp() {
           </div>
         </div>
 
-        {/* ── Qty Input ─────────────────────────────────────────── */}
+        {/* ── Qty Input ─────────────────────────── */}
         <div className="space-y-2">
-          <label className="text-xs font-bold tracking-widest text-[#888]">QTY (BTC)</label>
+          <label className="text-[10px] font-bold tracking-widest text-[#888]">QTY (BTC)</label>
           <div className="relative">
             <Input
               type="text"
@@ -473,181 +790,77 @@ function MainApp() {
           </div>
         </div>
 
-        {/* ── Entry Buttons ─────────────────────────────────────── */}
+        {/* ── Long / Short Buttons ──────────────── */}
         <div className="space-y-2">
           <div className="flex gap-3">
             <button
               disabled={isTradeDisabled}
               onClick={() => handleTrade("long")}
-              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-colors ${
+              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-all active:scale-[0.98] ${
                 isTradeDisabled
                   ? "bg-[#222] text-[#555] border border-[#333] cursor-not-allowed"
-                  : "bg-[#16a34a] text-white border border-[#15803d] hover:bg-[#15803d] active:scale-[0.98]"
+                  : "bg-[#16a34a] text-white border border-[#15803d] hover:bg-[#15803d]"
               }`}
             >
-              {tradeLong.isPending ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : `OPEN LONG ${selectedLeverage}x`}
+              {tradeLong.isPending
+                ? <Loader2 className="w-5 h-5 animate-spin mx-auto" />
+                : `LONG ${selectedLeverage}x`}
             </button>
             <button
               disabled={isTradeDisabled}
               onClick={() => handleTrade("short")}
-              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-colors ${
+              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-all active:scale-[0.98] ${
                 isTradeDisabled
                   ? "bg-[#222] text-[#555] border border-[#333] cursor-not-allowed"
-                  : "bg-[#dc2626] text-white border border-[#b91c1c] hover:bg-[#b91c1c] active:scale-[0.98]"
+                  : "bg-[#dc2626] text-white border border-[#b91c1c] hover:bg-[#b91c1c]"
               }`}
             >
-              {tradeShort.isPending ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : `OPEN SHORT ${selectedLeverage}x`}
+              {tradeShort.isPending
+                ? <Loader2 className="w-5 h-5 animate-spin mx-auto" />
+                : `SHORT ${selectedLeverage}x`}
             </button>
           </div>
-          {hasPositions && (
+          {hasPosition && (
             <p className="text-center text-xs font-bold text-amber-500 tracking-widest">
               CLOSE CURRENT POSITION FIRST
             </p>
           )}
         </div>
 
-        {/* ── Error Banner ──────────────────────────────────────── */}
-        {lastError && (
-          <div className="bg-red-500/10 border border-red-500/30 text-red-500 p-3 rounded text-sm font-bold flex justify-between items-center break-all">
-            <span>ERR: {lastError}</span>
-            <button onClick={() => setLastError(null)} className="p-1 hover:bg-red-500/20 rounded shrink-0">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {/* ── Open Positions ────────────────────────────────────── */}
-        {hasPositions && (
-          <div className="space-y-3">
-            <h3 className="text-xs font-bold tracking-widest text-[#888]">OPEN POSITIONS</h3>
-            <div className="space-y-3">
-              {positionsData?.positions?.map((pos) => {
-                const isLong = pos.side.toUpperCase() === "LONG";
-                const pnl = parseFloat(pos.unrealisedPnl || "0");
-                const isPnlPositive = pnl >= 0;
-                const isClosing = closingIds.has(pos.positionId);
-
-                return (
-                  <div key={pos.positionId} className="border border-[#333] rounded bg-[#111] p-4 flex flex-col gap-3">
-                    {/* Top row: symbol + side + close button */}
-                    <div className="flex justify-between items-center border-b border-[#222] pb-3">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-xl text-white">{pos.symbol}</span>
-                        <span className={`text-xs px-2 py-0.5 rounded font-bold tracking-widest ${isLong ? "bg-[#16a34a]/20 text-[#4ade80]" : "bg-[#dc2626]/20 text-[#f87171]"}`}>
-                          {pos.side.toUpperCase()}
-                        </span>
-                        {pos.marginMode && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded border border-[#333] text-[#666] tracking-widest font-bold">
-                            {pos.marginMode.toUpperCase()}
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        disabled={isClosing || isExecuting}
-                        onClick={() => closePosition.mutate({ positionId: pos.positionId })}
-                        className="text-xs font-bold tracking-widest px-4 py-2 border border-[#444] rounded hover:bg-[#333] disabled:opacity-50 transition-colors"
-                      >
-                        {isClosing ? "..." : "CLOSE"}
-                      </button>
-                    </div>
-
-                    {/* Data grid */}
-                    <div className="grid grid-cols-2 gap-y-2 text-sm">
-                      <div className="flex flex-col">
-                        <span className="text-[#666] text-[10px] tracking-widest">SIZE (BTC)</span>
-                        <span className="font-bold">{pos.size || pos.qty}</span>
-                      </div>
-                      <div className="flex flex-col text-right">
-                        <span className="text-[#666] text-[10px] tracking-widest">PNL (USDT)</span>
-                        <span className={`font-bold ${isPnlPositive ? "text-[#4ade80]" : "text-[#f87171]"}`}>
-                          {isPnlPositive ? "+" : ""}{pnl.toFixed(4)}
-                        </span>
-                      </div>
-                      {pos.entryPrice && (
-                        <div className="flex flex-col">
-                          <span className="text-[#666] text-[10px] tracking-widest">ENTRY (USDT)</span>
-                          <span className="text-[#ccc]">{pos.entryPrice}</span>
-                        </div>
-                      )}
-                      {pos.margin && (
-                        <div className="flex flex-col text-right">
-                          <span className="text-[#666] text-[10px] tracking-widest">MARGIN (USDT)</span>
-                          <span className="text-[#ccc]">{pos.margin}</span>
-                        </div>
-                      )}
-                      {pos.liqPrice && (
-                        <div className="flex flex-col col-span-2">
-                          <span className="text-[#666] text-[10px] tracking-widest">LIQ PRICE (USDT)</span>
-                          <span className="text-amber-500 font-bold">{pos.liqPrice}</span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Footer: ID + leverage + adjust margin button */}
-                    <div className="flex justify-between items-center pt-2 border-t border-[#222] gap-2">
-                      <span className="text-[#444] text-[10px] truncate max-w-[120px]">
-                        ID: {pos.positionId.substring(0, 10)}…
-                      </span>
-                      {pos.leverage && (
-                        <span className="text-[#888] text-[10px] font-bold shrink-0">{pos.leverage}x</span>
-                      )}
-                      <button
-                        disabled={isExecuting}
-                        onClick={() => setMarginModal({
-                          positionId: pos.positionId,
-                          side: pos.side,
-                          currentMargin: pos.margin || "",
-                          marginRate: (pos as any).marginRate || "",
-                        })}
-                        className="text-[10px] font-bold tracking-widest px-3 py-1.5 border border-[#333] rounded hover:bg-[#222] disabled:opacity-40 transition-colors shrink-0"
-                      >
-                        ADJUST MARGIN
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* ── Close All ─────────────────────────────────────────── */}
-        <div className="mt-2">
+        {/* ── Close All ─────────────────────────── */}
+        <div>
           <button
             onClick={() => setIsConfirmOpen(true)}
-            className="w-full h-16 bg-[#dc2626] hover:bg-[#b91c1c] text-white font-bold tracking-widest text-lg rounded uppercase transition-all active:scale-[0.98] border border-[#7f1d1d] shadow-[0_0_15px_rgba(220,38,38,0.2)]"
+            disabled={isExecuting}
+            className="w-full h-16 bg-[#dc2626] hover:bg-[#b91c1c] text-white font-bold tracking-widest text-lg rounded uppercase transition-all active:scale-[0.98] border border-[#7f1d1d] shadow-[0_0_15px_rgba(220,38,38,0.2)] disabled:opacity-50"
           >
-            CLOSE ALL NOW
+            {killAll.isPending ? "CLOSING..." : `CLOSE ALL ${shortSymbol(selectedSymbol)}`}
           </button>
         </div>
 
-        {/* ── Audit Log ─────────────────────────────────────────── */}
-        <div className="mt-4 border border-[#333] rounded bg-[#111] overflow-hidden">
+        {/* ── Audit Log ─────────────────────────── */}
+        <div className="border border-[#333] rounded bg-[#111] overflow-hidden">
           <button
-            onClick={() => setLogsOpen(!logsOpen)}
+            onClick={() => setLogsOpen((v) => !v)}
             className="w-full p-3 flex justify-between items-center bg-[#1a1a1a] hover:bg-[#222] transition-colors"
           >
-            <span className="text-xs font-bold tracking-widest text-[#888]">AUDIT LOG</span>
+            <span className="text-[10px] font-bold tracking-widest text-[#888]">AUDIT LOG</span>
             {logsOpen ? <ChevronUp className="w-4 h-4 text-[#666]" /> : <ChevronDown className="w-4 h-4 text-[#666]" />}
           </button>
           {logsOpen && (
-            <div className="p-3 space-y-2 max-h-48 overflow-y-auto text-[11px] font-mono leading-tight">
+            <div className="p-3 space-y-2 max-h-52 overflow-y-auto text-[11px] font-mono leading-tight">
               {!logsData?.logs?.length ? (
                 <div className="text-[#555] text-center py-2">NO RECORDS</div>
               ) : (
-                logsData.logs.slice(0, 5).map((log, i) => (
+                logsData.logs.slice(0, 8).map((log, i) => (
                   <div key={i} className="flex flex-col border-b border-[#222] pb-2 last:border-0 last:pb-0">
-                    <div className="flex gap-2">
-                      <span className="text-[#555] shrink-0">{format(new Date(log.ts), "HH:mm:ss.SSS")}</span>
+                    <div className="flex gap-2 items-baseline">
+                      <span className="text-[#555] shrink-0">{format(new Date(log.ts), "HH:mm:ss")}</span>
                       <span className="text-[#aaa] font-bold">{log.action}</span>
-                      <span className={log.error ? "text-red-500" : "text-[#4ade80]"}>[{log.status}]</span>
+                      <span className="text-[#777]">{log.symbol}</span>
+                      <span className={`ml-auto ${log.error ? "text-red-500" : "text-[#4ade80]"}`}>[{log.status}]</span>
                     </div>
-                    {log.error && <div className="text-red-500/80 pl-[75px] truncate mt-0.5">ERR: {log.error}</div>}
-                    {(log.symbol || log.amount) && !log.error && (
-                      <div className="text-[#777] pl-[75px] mt-0.5">
-                        {log.symbol} {log.amount} {log.leverageTarget ? `${log.leverageTarget}x` : ""}
-                      </div>
-                    )}
+                    {log.error && <div className="text-red-500/80 pl-14 truncate">ERR: {log.error}</div>}
                   </div>
                 ))
               )}
@@ -655,29 +868,19 @@ function MainApp() {
           )}
         </div>
 
-        {/* Logout */}
-        <div className="mt-6 text-center pb-8">
-          <button
-            onClick={() => { localStorage.removeItem("killswitch_password"); window.location.reload(); }}
-            className="text-[10px] text-[#555] hover:text-[#aaa] tracking-widest uppercase transition-colors"
-          >
-            Disconnect Session
-          </button>
-        </div>
       </main>
 
-      {/* ── Close All Confirmation Dialog ─────────────────────── */}
+      {/* ── Confirm Close All Dialog ─────────────── */}
       <Dialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
-        <DialogContent className="border-[#333] bg-[#111] sm:max-w-md font-mono text-[#e5e5e5]">
+        <DialogContent className="border-[#333] bg-[#111] sm:max-w-sm font-mono text-[#e5e5e5]">
           <DialogHeader>
-            <DialogTitle className="text-red-500 tracking-widest uppercase">Confirm Action</DialogTitle>
-            <DialogDescription className="text-[#888] pt-2 font-mono">
-              Close all <strong className="text-white">{openCount}</strong> open position{openCount !== 1 ? "s" : ""} immediately?
+            <DialogTitle className="text-red-500 tracking-widest uppercase">Confirm</DialogTitle>
+            <DialogDescription className="text-[#888] font-mono">
+              Close <strong className="text-white">all</strong> open <strong className="text-white">{selectedSymbol}</strong> positions immediately?
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="mt-4 flex gap-3">
             <Button
-              type="button"
               variant="outline"
               onClick={() => setIsConfirmOpen(false)}
               disabled={killAll.isPending}
@@ -686,9 +889,8 @@ function MainApp() {
               CANCEL
             </Button>
             <Button
-              type="button"
               variant="destructive"
-              onClick={() => killAll.mutate()}
+              onClick={() => killAll.mutate({ data: { symbol: selectedSymbol } })}
               disabled={killAll.isPending}
               className="flex-1 font-mono tracking-widest font-bold bg-red-600 hover:bg-red-700 text-white"
             >
@@ -698,23 +900,20 @@ function MainApp() {
         </DialogContent>
       </Dialog>
 
-      {/* ── Margin Modal ──────────────────────────────────────── */}
+      {/* ── Margin Modal ─────────────────────────── */}
       {marginModal && (
         <MarginModal
           state={marginModal}
           token={token}
           onClose={() => setMarginModal(null)}
-          onSuccess={() => {
-            client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
-            client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
-          }}
+          onSuccess={invalidateAll}
         />
       )}
     </div>
   );
 }
 
-// ─── App shell ───────────────────────────────────────────────────────────────
+// ─── App Shell ────────────────────────────────────────────────────────────────
 
 function AppContent() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);

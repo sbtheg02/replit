@@ -22,11 +22,6 @@ function sha256hex(s: string): string {
   return crypto.createHash("sha256").update(s, "utf8").digest("hex");
 }
 
-/**
- * Convert a URLSearchParams-style query string to the Bitunix signature format:
- * all '=' and '&' characters removed, keys and values concatenated.
- * e.g. "symbol=BTCUSDT&side=LONG" → "symbolBTCUSDTsideLONG"
- */
 function toSignQueryParams(queryStr: string): string {
   return queryStr.replace(/[=&]/g, "");
 }
@@ -57,12 +52,6 @@ function buildHeaders(queryParams: string, body: string): Record<string, string>
   };
 }
 
-// ---------------------------------------------------------------------------
-// Core fetch helper
-// queryParams are included in the URL; only their keys+values (no separators)
-// are included in the signature per the Bitunix spec.
-// ---------------------------------------------------------------------------
-
 async function fetchBitunix(
   path: string,
   method: "GET" | "POST",
@@ -78,7 +67,6 @@ async function fetchBitunix(
     : "";
   const bodyStr = body !== undefined ? JSON.stringify(body) : "";
 
-  // For GET: sign the stripped query params. For POST: sign the body.
   const signQueryParams = method === "GET" ? toSignQueryParams(queryStr) : "";
   const signBody = method === "POST" ? bodyStr : "";
   const headers = buildHeaders(signQueryParams, signBody);
@@ -99,7 +87,6 @@ async function fetchBitunix(
       data?: unknown;
     };
 
-    // Log every Bitunix response at info level — essential for diagnosing exchange issues
     logger.info(
       { path, method, httpStatus: res.status, code: json.code, msg: json.msg },
       "Bitunix response",
@@ -112,7 +99,6 @@ async function fetchBitunix(
       );
     }
 
-    // Bitunix uses code=0 for success. Anything else is an exchange-level error.
     const code = typeof json.code === "string" ? parseInt(json.code, 10) : json.code;
     if (code !== undefined && code !== 0) {
       logger.warn(
@@ -140,8 +126,6 @@ export async function getPositionMode(): Promise<PositionMode> {
     return _positionModeCache.mode;
   }
   try {
-    // Correct endpoint: GET /api/v1/futures/account (data is an array)
-    // Optional: pass marginCoin=USDT to filter by USDT accounts
     const json = (await fetchBitunix(
       "/api/v1/futures/account",
       "GET",
@@ -154,20 +138,6 @@ export async function getPositionMode(): Promise<PositionMode> {
       data?: Array<Record<string, unknown>>;
     };
 
-    // Log full shape for diagnostics
-    logger.info(
-      {
-        code: json.code,
-        msg: json.msg,
-        dataIsArray: Array.isArray(json.data),
-        dataLength: Array.isArray(json.data) ? json.data.length : null,
-        firstItemKeys: Array.isArray(json.data) && json.data[0] ? Object.keys(json.data[0]) : null,
-        positionMode: Array.isArray(json.data) ? json.data[0]?.["positionMode"] : null,
-      },
-      "Bitunix account response",
-    );
-
-    // data is an array; positionMode is on the first account object
     const accountItem = Array.isArray(json.data) ? json.data[0] : undefined;
     const raw = accountItem?.["positionMode"] as string | undefined;
     const mode: PositionMode =
@@ -183,6 +153,103 @@ export async function getPositionMode(): Promise<PositionMode> {
 
 export function invalidatePositionModeCache(): void {
   _positionModeCache = null;
+}
+
+// ---------------------------------------------------------------------------
+// Account info — balance, available USDT, total equity
+// ---------------------------------------------------------------------------
+
+export interface AccountInfo {
+  available: string;
+  balance: string;
+  frozen: string;
+  unrealizedPNL: string;
+  bonus: string;
+  positionMode: string;
+}
+
+export async function getAccountInfo(): Promise<AccountInfo> {
+  const json = (await fetchBitunix(
+    "/api/v1/futures/account",
+    "GET",
+    undefined,
+    { marginCoin: "USDT" },
+    5000,
+  )) as {
+    code?: number | string;
+    msg?: string;
+    data?: Array<Record<string, unknown>>;
+  };
+
+  const code = typeof json.code === "string" ? parseInt(json.code, 10) : json.code;
+  if (code !== undefined && code !== 0) {
+    throw new Error(`Account info failed (code=${json.code}): ${json.msg ?? "unknown"}`);
+  }
+
+  const item = Array.isArray(json.data) ? json.data[0] : undefined;
+
+  logger.info(
+    { keys: item ? Object.keys(item) : null },
+    "Bitunix account info fields",
+  );
+
+  const str = (k: string) => String(item?.[k] ?? item?.[k.toLowerCase()] ?? "0");
+
+  return {
+    available: str("available"),
+    balance: str("balance"),
+    frozen: str("frozen"),
+    unrealizedPNL: str("unrealizedPNL"),
+    bonus: str("bonus"),
+    positionMode: String(item?.["positionMode"] ?? "UNKNOWN"),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Leverage + margin mode per symbol
+// ---------------------------------------------------------------------------
+
+export interface LeverageMarginMode {
+  leverage: number;
+  marginMode: string; // "ISOLATED" | "CROSS"
+}
+
+export async function getLeverageMarginMode(
+  symbol: string,
+): Promise<LeverageMarginMode> {
+  const json = (await fetchBitunix(
+    "/api/v1/futures/account/get_leverage_margin_mode",
+    "GET",
+    undefined,
+    { symbol, marginCoin: "USDT" },
+    5000,
+  )) as {
+    code?: number | string;
+    msg?: string;
+    data?: Record<string, unknown>;
+  };
+
+  const code = typeof json.code === "string" ? parseInt(json.code, 10) : json.code;
+  if (code !== undefined && code !== 0) {
+    throw new Error(
+      `getLeverageMarginMode failed (code=${json.code}): ${json.msg ?? "unknown"}`,
+    );
+  }
+
+  logger.info(
+    { data: json.data },
+    "Bitunix leverage/margin mode",
+  );
+
+  const d = (json.data ?? {}) as Record<string, unknown>;
+  // Bitunix may return leverage as a number or string
+  const leverage =
+    typeof d["leverage"] === "number"
+      ? d["leverage"]
+      : parseInt(String(d["leverage"] ?? d["longLeverage"] ?? "0"), 10);
+  const marginMode = String(d["marginMode"] ?? d["positionType"] ?? "UNKNOWN");
+
+  return { leverage: isNaN(leverage) ? 0 : leverage, marginMode };
 }
 
 // ---------------------------------------------------------------------------
@@ -208,16 +275,14 @@ export async function setLeverage(
 
 // ---------------------------------------------------------------------------
 // Margin adjustment (isolated positions only)
-// Amount is always positive USDT; type determines direction.
 // ---------------------------------------------------------------------------
 
 export async function adjustPositionMargin(params: {
   symbol: string;
-  side: string;  // "LONG" or "SHORT"
-  amount: string; // positive number as string (USDT)
+  side: string;
+  amount: string;
   type: "ADD" | "REDUCE";
 }): Promise<void> {
-  // Bitunix uses positive amount for ADD, negative for REDUCE
   const signedAmount =
     params.type === "REDUCE" ? `-${params.amount}` : params.amount;
 
@@ -261,7 +326,6 @@ export async function placeMarketOrder(params: {
     qty: params.qty,
   };
 
-  // tradeSide is required in HEDGE mode; include when mode is HEDGE or UNKNOWN
   if (params.positionMode !== "ONE_WAY") {
     body["tradeSide"] = "OPEN";
   }
@@ -289,16 +353,16 @@ export interface RawPosition {
   positionId?: string;
   symbol?: string;
   side?: string;
-  qty?: string;       // Current quantity (base asset)
+  qty?: string;
   entryValue?: string;
   marginMode?: string;
   positionMode?: string;
-  leverage?: number | string; // integer per Bitunix docs, accept both
+  leverage?: number | string;
   fee?: string;
   funding?: string;
   realizedPNL?: string;
   margin?: string;
-  unrealizedPNL?: string; // official field name (PNL uppercase)
+  unrealizedPNL?: string;
   liqPrice?: string;
   marginRate?: string;
   avgOpenPrice?: string;
@@ -307,11 +371,6 @@ export interface RawPosition {
   [key: string]: unknown;
 }
 
-/**
- * Fetch open/pending positions from Bitunix.
- * Passing symbol filters server-side and is included in the GET signature.
- * Throws if Bitunix returns a non-zero code (e.g. invalid sign, auth failure).
- */
 export async function getOpenPositions(params?: {
   symbol?: string;
   positionId?: string;
@@ -335,40 +394,13 @@ export async function getOpenPositions(params?: {
     );
   }
 
-  // Log the full shape so we can see exactly what Bitunix returns in prod
-  logger.info(
-    {
-      dataType: typeof json.data,
-      isArray: Array.isArray(json.data),
-      isNull: json.data === null,
-      // Log keys if it's an object (not array) to detect nested structures
-      objectKeys: !Array.isArray(json.data) && json.data && typeof json.data === "object"
-        ? Object.keys(json.data as object)
-        : null,
-      count: Array.isArray(json.data) ? (json.data as unknown[]).length : null,
-    },
-    "Bitunix positions data shape",
-  );
-
-  // Bitunix may return positions as a direct array OR wrapped inside a nested object.
-  // Be defensive about both shapes.
   const data = json.data;
-  if (Array.isArray(data)) {
-    return data as RawPosition[];
-  }
+  if (Array.isArray(data)) return data as RawPosition[];
   if (data && typeof data === "object" && !Array.isArray(data)) {
     const nested = data as Record<string, unknown>;
-    // Try common nested field names
     const inner =
-      nested["list"] ??
-      nested["positions"] ??
-      nested["items"] ??
-      nested["data"] ??
-      nested["resultList"];
-    if (Array.isArray(inner)) {
-      logger.info({ nestedKey: true, count: inner.length }, "Positions found in nested field");
-      return inner as RawPosition[];
-    }
+      nested["list"] ?? nested["positions"] ?? nested["items"] ?? nested["data"] ?? nested["resultList"];
+    if (Array.isArray(inner)) return inner as RawPosition[];
   }
   return [];
 }
@@ -376,15 +408,9 @@ export async function getOpenPositions(params?: {
 export async function closeAllPositions(symbol?: string): Promise<unknown> {
   const payload: Record<string, string> = {};
   if (symbol) payload["symbol"] = symbol;
-  return fetchBitunix(
-    "/api/v1/futures/trade/close_all_position",
-    "POST",
-    payload,
-  );
+  return fetchBitunix("/api/v1/futures/trade/close_all_position", "POST", payload);
 }
 
 export async function flashClosePosition(positionId: string): Promise<unknown> {
-  return fetchBitunix("/api/v1/futures/trade/flash_close_position", "POST", {
-    positionId,
-  });
+  return fetchBitunix("/api/v1/futures/trade/flash_close_position", "POST", { positionId });
 }

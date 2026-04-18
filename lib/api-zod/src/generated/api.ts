@@ -8,7 +8,6 @@
 import * as zod from "zod";
 
 /**
- * Returns server health status
  * @summary Health check
  */
 export const HealthCheckResponse = zod.object({
@@ -16,68 +15,112 @@ export const HealthCheckResponse = zod.object({
 });
 
 /**
- * Checks for existing BTCUSDT position, sets leverage to 81, submits market BUY order. Returns 409 if a position already exists.
- * @summary Open BTCUSDT long at market with 81x leverage
+ * @summary Get USDT futures account balance and equity
  */
-export const TradeLongBody = zod
-  .object({
-    amount: zod
-      .string()
-      .describe('Order quantity in base coin (BTC). Example \"0.001\".'),
-    leverage: zod
-      .number()
-      .optional()
-      .describe(
-        "Leverage to set before placing order. Must be 71, 77, 81, or 85. Defaults to 81.",
-      ),
-  })
-  .describe("Trade entry request body");
+export const GetAccountResponse = zod.object({
+  available: zod.string().describe("Available USDT balance"),
+  balance: zod.string().describe("Total USDT equity (balance)"),
+  frozen: zod.string().describe("Frozen USDT amount"),
+  unrealizedPNL: zod
+    .string()
+    .describe("Total unrealized PNL across all positions"),
+  bonus: zod.string().optional(),
+  positionMode: zod.string().describe("ONE_WAY or HEDGE"),
+});
+
+/**
+ * @summary Get leverage, margin mode and current position for a symbol
+ */
+export const GetSymbolInfoParams = zod.object({
+  symbol: zod.coerce.string(),
+});
+
+export const GetSymbolInfoResponse = zod.object({
+  symbol: zod.string(),
+  leverage: zod
+    .number()
+    .describe("Current leverage on Bitunix for this symbol"),
+  marginMode: zod.string().describe("ISOLATED or CROSS"),
+  hasPosition: zod.boolean(),
+  position: zod
+    .object({
+      positionId: zod.string().optional(),
+      side: zod.string().optional(),
+      qty: zod.string().optional(),
+      entryPrice: zod.string().optional(),
+      liqPrice: zod.string().optional(),
+      unrealizedPNL: zod.string().optional(),
+      margin: zod.string().optional(),
+      leverage: zod.string().optional(),
+      marginMode: zod.string().optional(),
+    })
+    .nullish(),
+});
+
+/**
+ * @summary Open a long market order
+ */
+export const TradeLongBody = zod.object({
+  amount: zod
+    .string()
+    .describe('Order quantity in base coin. Example \"0.001\".'),
+  leverage: zod
+    .number()
+    .optional()
+    .describe("Leverage to use. Must be 71, 77, 81, or 85. Defaults to 81."),
+  symbol: zod
+    .string()
+    .optional()
+    .describe("Futures symbol, e.g. BTCUSDT. Defaults to BTCUSDT."),
+});
 
 export const TradeLongResponse = zod.object({
   ok: zod.boolean(),
   orderId: zod.string().optional(),
   symbol: zod.string(),
   side: zod.string(),
+  leverage: zod.number().optional(),
   durationMs: zod.number(),
 });
 
 /**
- * Checks for existing BTCUSDT position, sets leverage to 81, submits market SELL order. Returns 409 if a position already exists.
- * @summary Open BTCUSDT short at market with 81x leverage
+ * @summary Open a short market order
  */
-export const TradeShortBody = zod
-  .object({
-    amount: zod
-      .string()
-      .describe('Order quantity in base coin (BTC). Example \"0.001\".'),
-    leverage: zod
-      .number()
-      .optional()
-      .describe(
-        "Leverage to set before placing order. Must be 71, 77, 81, or 85. Defaults to 81.",
-      ),
-  })
-  .describe("Trade entry request body");
+export const TradeShortBody = zod.object({
+  amount: zod
+    .string()
+    .describe('Order quantity in base coin. Example \"0.001\".'),
+  leverage: zod
+    .number()
+    .optional()
+    .describe("Leverage to use. Must be 71, 77, 81, or 85. Defaults to 81."),
+  symbol: zod
+    .string()
+    .optional()
+    .describe("Futures symbol, e.g. BTCUSDT. Defaults to BTCUSDT."),
+});
 
 export const TradeShortResponse = zod.object({
   ok: zod.boolean(),
   orderId: zod.string().optional(),
   symbol: zod.string(),
   side: zod.string(),
+  leverage: zod.number().optional(),
   durationMs: zod.number(),
 });
 
 /**
- * Immediately sets leverage on BTCUSDT futures account. Accepts 71, 77, 81, or 85.
- * @summary Set leverage (71x, 77x, 81x, or 85x)
+ * @summary Set leverage on exchange for a symbol
  */
-export const SetLeverageBody = zod
-  .object({
-    leverage: zod
-      .number()
-      .describe("Target leverage. Must be one of: 71, 77, 81, 85."),
-  })
-  .describe("Standalone leverage change request");
+export const SetLeverageBody = zod.object({
+  leverage: zod
+    .number()
+    .describe("Target leverage. Must be one of: 71, 77, 81, 85."),
+  symbol: zod
+    .string()
+    .optional()
+    .describe("Futures symbol. Defaults to BTCUSDT."),
+});
 
 export const SetLeverageResponse = zod.object({
   ok: zod.boolean(),
@@ -87,97 +130,88 @@ export const SetLeverageResponse = zod.object({
 });
 
 /**
- * Immediately closes all open futures positions on Bitunix with retry and verification
- * @summary Close all open positions
+ * @summary Close all open positions for a symbol and verify with Bitunix
  */
-export const KillAllResponse = zod.object({
-  ok: zod.boolean(),
-  status: zod
+export const KillAllBody = zod.object({
+  symbol: zod
     .string()
     .optional()
-    .describe(
-      "CLOSED if Bitunix confirmed flat, STILL_OPEN if positions remain after polling",
-    ),
+    .describe("Symbol to close all positions for. Defaults to BTCUSDT."),
+});
+
+export const KillAllResponse = zod.object({
+  ok: zod.boolean(),
+  status: zod.string().optional(),
   remaining: zod.number(),
   durationMs: zod.number(),
 });
 
 /**
- * Returns all currently open futures positions on Bitunix, including detected position mode
- * @summary Get open positions
+ * @summary Get open positions (optionally filtered by symbol)
  */
+export const GetPositionsQueryParams = zod.object({
+  symbol: zod.coerce.string().optional(),
+});
+
 export const GetPositionsResponse = zod.object({
   positions: zod.array(
     zod.object({
       positionId: zod.string(),
       symbol: zod.string(),
       side: zod.string(),
-      qty: zod
-        .string()
-        .optional()
-        .describe("Order quantity in base coin (BTC)"),
+      qty: zod.string().optional(),
       size: zod.string().optional(),
-      marginMode: zod.string().optional().describe("ISOLATED or CROSS"),
-      positionMode: zod
-        .string()
-        .optional()
-        .describe("ONE_WAY or HEDGE per position"),
+      marginMode: zod.string().optional(),
+      positionMode: zod.string().optional(),
       leverage: zod.string().optional(),
       entryPrice: zod.string().optional(),
-      liqPrice: zod.string().optional().describe("Liquidation price"),
-      unrealisedPnl: zod
-        .string()
-        .describe("Unrealized PnL (maps to Bitunix unrealizedPNL)"),
-      margin: zod.string().optional().describe("Allocated margin amount"),
+      liqPrice: zod.string().optional(),
+      unrealisedPnl: zod.string(),
+      margin: zod.string().optional(),
       realizedPNL: zod.string().optional(),
     }),
   ),
   count: zod.number(),
-  positionMode: zod
-    .string()
-    .optional()
-    .describe("Detected account position mode (ONE_WAY, HEDGE, or UNKNOWN)"),
+  positionMode: zod.string().optional(),
 });
 
 /**
- * Closes one specific position by positionId using flash_close_position
  * @summary Flash close a single position
  */
 export const ClosePositionParams = zod.object({
   positionId: zod.coerce.string(),
 });
 
-export const ClosePositionResponse = zod.object({
-  ok: zod.boolean(),
-  status: zod
+export const ClosePositionBody = zod.object({
+  symbol: zod
     .string()
     .optional()
-    .describe(
-      "CLOSED if Bitunix confirmed position gone, STILL_OPEN if it remains after polling",
-    ),
+    .describe("Futures symbol for polling verification. Defaults to BTCUSDT."),
+});
+
+export const ClosePositionResponse = zod.object({
+  ok: zod.boolean(),
+  status: zod.string().optional(),
   positionId: zod.string(),
   durationMs: zod.number(),
 });
 
 /**
- * Adjusts the isolated margin of an open position. Amount is always a positive USDT value; type determines direction.
  * @summary Increase or reduce isolated margin on a position
  */
 export const AdjustMarginParams = zod.object({
   positionId: zod.coerce.string(),
 });
 
-export const AdjustMarginBody = zod
-  .object({
-    amount: zod
-      .string()
-      .describe('Positive USDT amount to add or remove. Example \"50\".'),
-    type: zod
-      .enum(["ADD", "REDUCE"])
-      .describe("Direction of margin adjustment."),
-    side: zod.string().describe("Position side (LONG or SHORT)."),
-  })
-  .describe("Adjust isolated margin on an open position");
+export const AdjustMarginBody = zod.object({
+  amount: zod.string().describe("Positive USDT amount to add or remove."),
+  type: zod.enum(["ADD", "REDUCE"]),
+  side: zod.string().describe("Position side (LONG or SHORT)."),
+  symbol: zod
+    .string()
+    .optional()
+    .describe("Futures symbol. Defaults to BTCUSDT."),
+});
 
 export const AdjustMarginResponse = zod.object({
   ok: zod.boolean(),
@@ -188,8 +222,7 @@ export const AdjustMarginResponse = zod.object({
 });
 
 /**
- * Returns the last 50 kill switch action log entries
- * @summary Get kill switch action logs
+ * @summary Get audit log entries
  */
 export const GetLogsResponse = zod.object({
   logs: zod.array(
@@ -200,21 +233,18 @@ export const GetLogsResponse = zod.object({
       status: zod.string(),
       exchangeEndpoint: zod.string().optional(),
       remaining: zod.number().optional(),
-      durationMs: zod.number().optional(),
-      error: zod.string().optional(),
-      verification: zod.string().optional(),
-      positionId: zod.string().optional(),
       symbol: zod.string().optional(),
       amount: zod.string().optional(),
       leverageTarget: zod.number().optional(),
-      positionMode: zod.string().optional(),
+      error: zod.string().optional(),
+      positionId: zod.string().optional(),
+      durationMs: zod.number().optional(),
     }),
   ),
 });
 
 /**
- * External trigger endpoint to close all positions, authenticated by INTERNAL_TRIGGER_TOKEN
- * @summary Authenticated external trigger close
+ * @summary External trigger close endpoint
  */
 export const TriggerCloseBody = zod.object({
   token: zod.string(),
@@ -225,12 +255,7 @@ export const TriggerCloseBody = zod.object({
 
 export const TriggerCloseResponse = zod.object({
   ok: zod.boolean(),
-  status: zod
-    .string()
-    .optional()
-    .describe(
-      "CLOSED if Bitunix confirmed flat, STILL_OPEN if positions remain after polling",
-    ),
+  status: zod.string().optional(),
   remaining: zod.number(),
   durationMs: zod.number(),
 });

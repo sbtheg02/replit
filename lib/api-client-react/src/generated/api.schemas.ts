@@ -9,22 +9,56 @@ export interface HealthStatus {
   status: string;
 }
 
-/**
- * Trade entry request body
- */
-export interface TradeBody {
-  /** Order quantity in base coin (BTC). Example "0.001". */
-  amount: string;
-  /** Leverage to set before placing order. Must be 71, 77, 81, or 85. Defaults to 81. */
-  leverage?: number;
+export interface AccountResult {
+  /** Available USDT balance */
+  available: string;
+  /** Total USDT equity (balance) */
+  balance: string;
+  /** Frozen USDT amount */
+  frozen: string;
+  /** Total unrealized PNL across all positions */
+  unrealizedPNL: string;
+  bonus?: string;
+  /** ONE_WAY or HEDGE */
+  positionMode: string;
 }
 
-/**
- * Standalone leverage change request
- */
+export type SymbolInfoResultPosition = {
+  positionId?: string;
+  side?: string;
+  qty?: string;
+  entryPrice?: string;
+  liqPrice?: string;
+  unrealizedPNL?: string;
+  margin?: string;
+  leverage?: string;
+  marginMode?: string;
+} | null;
+
+export interface SymbolInfoResult {
+  symbol: string;
+  /** Current leverage on Bitunix for this symbol */
+  leverage: number;
+  /** ISOLATED or CROSS */
+  marginMode: string;
+  hasPosition: boolean;
+  position?: SymbolInfoResultPosition;
+}
+
+export interface TradeBody {
+  /** Order quantity in base coin. Example "0.001". */
+  amount: string;
+  /** Leverage to use. Must be 71, 77, 81, or 85. Defaults to 81. */
+  leverage?: number;
+  /** Futures symbol, e.g. BTCUSDT. Defaults to BTCUSDT. */
+  symbol?: string;
+}
+
 export interface LeverageBody {
   /** Target leverage. Must be one of: 71, 77, 81, 85. */
   leverage: number;
+  /** Futures symbol. Defaults to BTCUSDT. */
+  symbol?: string;
 }
 
 export interface LeverageResult {
@@ -34,9 +68,11 @@ export interface LeverageResult {
   durationMs: number;
 }
 
-/**
- * Direction of margin adjustment.
- */
+export interface KillBody {
+  /** Symbol to close all positions for. Defaults to BTCUSDT. */
+  symbol?: string;
+}
+
 export type MarginBodyType =
   (typeof MarginBodyType)[keyof typeof MarginBodyType];
 
@@ -45,16 +81,14 @@ export const MarginBodyType = {
   REDUCE: "REDUCE",
 } as const;
 
-/**
- * Adjust isolated margin on an open position
- */
 export interface MarginBody {
-  /** Positive USDT amount to add or remove. Example "50". */
+  /** Positive USDT amount to add or remove. */
   amount: string;
-  /** Direction of margin adjustment. */
   type: MarginBodyType;
   /** Position side (LONG or SHORT). */
   side: string;
+  /** Futures symbol. Defaults to BTCUSDT. */
+  symbol?: string;
 }
 
 export interface MarginResult {
@@ -65,17 +99,22 @@ export interface MarginResult {
   durationMs: number;
 }
 
+export interface SymbolBody {
+  /** Futures symbol for polling verification. Defaults to BTCUSDT. */
+  symbol?: string;
+}
+
 export interface TradeResult {
   ok: boolean;
   orderId?: string;
   symbol: string;
   side: string;
+  leverage?: number;
   durationMs: number;
 }
 
 export interface KillResult {
   ok: boolean;
-  /** CLOSED if Bitunix confirmed flat, STILL_OPEN if positions remain after polling */
   status?: string;
   remaining: number;
   durationMs: number;
@@ -83,7 +122,6 @@ export interface KillResult {
 
 export interface ClosePositionResult {
   ok: boolean;
-  /** CLOSED if Bitunix confirmed position gone, STILL_OPEN if it remains after polling */
   status?: string;
   positionId: string;
   durationMs: number;
@@ -93,20 +131,14 @@ export interface Position {
   positionId: string;
   symbol: string;
   side: string;
-  /** Order quantity in base coin (BTC) */
   qty?: string;
   size?: string;
-  /** ISOLATED or CROSS */
   marginMode?: string;
-  /** ONE_WAY or HEDGE per position */
   positionMode?: string;
   leverage?: string;
   entryPrice?: string;
-  /** Liquidation price */
   liqPrice?: string;
-  /** Unrealized PnL (maps to Bitunix unrealizedPNL) */
   unrealisedPnl: string;
-  /** Allocated margin amount */
   margin?: string;
   realizedPNL?: string;
 }
@@ -114,7 +146,6 @@ export interface Position {
 export interface PositionsResult {
   positions: Position[];
   count: number;
-  /** Detected account position mode (ONE_WAY, HEDGE, or UNKNOWN) */
   positionMode?: string;
 }
 
@@ -125,18 +156,20 @@ export interface LogEntry {
   status: string;
   exchangeEndpoint?: string;
   remaining?: number;
-  durationMs?: number;
-  error?: string;
-  verification?: string;
-  positionId?: string;
   symbol?: string;
   amount?: string;
   leverageTarget?: number;
-  positionMode?: string;
+  error?: string;
+  positionId?: string;
+  durationMs?: number;
 }
 
 export interface LogsResult {
   logs: LogEntry[];
+}
+
+export interface ErrorResult {
+  error: string;
 }
 
 export interface TriggerCloseBody {
@@ -146,6 +179,6 @@ export interface TriggerCloseBody {
   triggeredAt: number;
 }
 
-export interface ErrorResult {
-  error: string;
-}
+export type GetPositionsParams = {
+  symbol?: string;
+};

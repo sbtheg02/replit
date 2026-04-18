@@ -1,6 +1,5 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
   description: API specification
@@ -11,7 +10,7 @@ tags:
   - name: health
     description: Health operations
   - name: trade
-    description: Trade entry operations (BTCUSDT 81x only)
+    description: Trade entry operations
   - name: killswitch
     description: Kill switch and position management operations
 paths:
@@ -20,7 +19,6 @@ paths:
       operationId: healthCheck
       tags: [health]
       summary: Health check
-      description: Returns server health status
       responses:
         "200":
           description: Healthy
@@ -28,12 +26,72 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /account:
+    get:
+      operationId: getAccount
+      tags: [killswitch]
+      summary: Get USDT futures account balance and equity
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Account info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "500":
+          description: Exchange error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+
+  /symbol/{symbol}/info:
+    get:
+      operationId: getSymbolInfo
+      tags: [killswitch]
+      summary: Get leverage, margin mode and current position for a symbol
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: symbol
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Symbol info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SymbolInfoResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "500":
+          description: Exchange error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+
   /trade/long:
     post:
       operationId: tradeLong
       tags: [trade]
-      summary: Open BTCUSDT long at market with 81x leverage
-      description: Checks for existing BTCUSDT position, sets leverage to 81, submits market BUY order. Returns 409 if a position already exists.
+      summary: Open a long market order
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -44,7 +102,7 @@ paths:
               $ref: "#/components/schemas/TradeBody"
       responses:
         "200":
-          description: Order submitted successfully
+          description: Order submitted
           content:
             application/json:
               schema:
@@ -68,17 +126,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
         "500":
-          description: Exchange error or leverage set failure
+          description: Exchange error
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+
   /trade/short:
     post:
       operationId: tradeShort
       tags: [trade]
-      summary: Open BTCUSDT short at market with 81x leverage
-      description: Checks for existing BTCUSDT position, sets leverage to 81, submits market SELL order. Returns 409 if a position already exists.
+      summary: Open a short market order
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -89,7 +147,7 @@ paths:
               $ref: "#/components/schemas/TradeBody"
       responses:
         "200":
-          description: Order submitted successfully
+          description: Order submitted
           content:
             application/json:
               schema:
@@ -113,17 +171,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
         "500":
-          description: Exchange error or leverage set failure
+          description: Exchange error
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+
   /leverage:
     post:
       operationId: setLeverage
-      tags: [trade]
-      summary: Set leverage (71x, 77x, 81x, or 85x)
-      description: Immediately sets leverage on BTCUSDT futures account. Accepts 71, 77, 81, or 85.
+      tags: [killswitch]
+      summary: Set leverage on exchange for a symbol
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -134,13 +192,13 @@ paths:
               $ref: "#/components/schemas/LeverageBody"
       responses:
         "200":
-          description: Leverage set successfully
+          description: Leverage set
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/LeverageResult"
         "400":
-          description: Invalid leverage value
+          description: Invalid leverage
           content:
             application/json:
               schema:
@@ -157,17 +215,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+
   /kill:
     post:
       operationId: killAll
       tags: [killswitch]
-      summary: Close all open positions
-      description: Immediately closes all open futures positions on Bitunix with retry and verification
+      summary: Close all open positions for a symbol and verify with Bitunix
       security:
         - ApiKeyAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KillBody"
       responses:
         "200":
-          description: All positions closed
+          description: Kill executed
           content:
             application/json:
               schema:
@@ -184,20 +248,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
-        "500":
-          description: Exchange error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResult"
+
   /positions:
     get:
       operationId: getPositions
       tags: [killswitch]
-      summary: Get open positions
-      description: Returns all currently open futures positions on Bitunix, including detected position mode
+      summary: Get open positions (optionally filtered by symbol)
       security:
         - ApiKeyAuth: []
+      parameters:
+        - name: symbol
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: Current open positions
@@ -211,12 +275,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+
   /positions/{positionId}/close:
     post:
       operationId: closePosition
       tags: [killswitch]
       summary: Flash close a single position
-      description: Closes one specific position by positionId using flash_close_position
       security:
         - ApiKeyAuth: []
       parameters:
@@ -225,6 +289,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SymbolBody"
       responses:
         "200":
           description: Position closed
@@ -250,12 +320,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+
   /positions/{positionId}/margin:
     post:
       operationId: adjustMargin
       tags: [killswitch]
       summary: Increase or reduce isolated margin on a position
-      description: Adjusts the isolated margin of an open position. Amount is always a positive USDT value; type determines direction.
       security:
         - ApiKeyAuth: []
       parameters:
@@ -272,7 +342,7 @@ paths:
               $ref: "#/components/schemas/MarginBody"
       responses:
         "200":
-          description: Margin adjusted successfully
+          description: Margin adjusted
           content:
             application/json:
               schema:
@@ -301,12 +371,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+
   /logs:
     get:
       operationId: getLogs
       tags: [killswitch]
-      summary: Get kill switch action logs
-      description: Returns the last 50 kill switch action log entries
+      summary: Get audit log entries
       security:
         - ApiKeyAuth: []
       responses:
@@ -322,12 +392,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+
   /trigger/close:
     post:
       operationId: triggerClose
       tags: [killswitch]
-      summary: Authenticated external trigger close
-      description: External trigger endpoint to close all positions, authenticated by INTERNAL_TRIGGER_TOKEN
+      summary: External trigger close endpoint
       requestBody:
         required: true
         content:
@@ -336,19 +406,19 @@ paths:
               $ref: "#/components/schemas/TriggerCloseBody"
       responses:
         "200":
-          description: Trigger accepted and executed
+          description: Trigger executed
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/KillResult"
         "400":
-          description: Stale or invalid trigger
+          description: Stale trigger
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
         "403":
-          description: Unauthorized
+          description: Unauthorized trigger token
           content:
             application/json:
               schema:
@@ -359,6 +429,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+
 components:
   securitySchemes:
     ApiKeyAuth:
@@ -373,27 +444,102 @@ components:
           type: string
       required:
         - status
+
+    AccountResult:
+      type: object
+      properties:
+        available:
+          type: string
+          description: Available USDT balance
+        balance:
+          type: string
+          description: Total USDT equity (balance)
+        frozen:
+          type: string
+          description: Frozen USDT amount
+        unrealizedPNL:
+          type: string
+          description: Total unrealized PNL across all positions
+        bonus:
+          type: string
+        positionMode:
+          type: string
+          description: ONE_WAY or HEDGE
+      required:
+        - available
+        - balance
+        - frozen
+        - unrealizedPNL
+        - positionMode
+
+    SymbolInfoResult:
+      type: object
+      properties:
+        symbol:
+          type: string
+        leverage:
+          type: number
+          description: Current leverage on Bitunix for this symbol
+        marginMode:
+          type: string
+          description: ISOLATED or CROSS
+        hasPosition:
+          type: boolean
+        position:
+          type: object
+          nullable: true
+          properties:
+            positionId:
+              type: string
+            side:
+              type: string
+            qty:
+              type: string
+            entryPrice:
+              type: string
+            liqPrice:
+              type: string
+            unrealizedPNL:
+              type: string
+            margin:
+              type: string
+            leverage:
+              type: string
+            marginMode:
+              type: string
+      required:
+        - symbol
+        - leverage
+        - marginMode
+        - hasPosition
+
     TradeBody:
       type: object
-      description: Trade entry request body
       properties:
         amount:
           type: string
-          description: Order quantity in base coin (BTC). Example "0.001".
+          description: Order quantity in base coin. Example "0.001".
         leverage:
           type: number
-          description: "Leverage to set before placing order. Must be 71, 77, 81, or 85. Defaults to 81."
+          description: "Leverage to use. Must be 71, 77, 81, or 85. Defaults to 81."
+        symbol:
+          type: string
+          description: "Futures symbol, e.g. BTCUSDT. Defaults to BTCUSDT."
       required:
         - amount
+
     LeverageBody:
       type: object
-      description: Standalone leverage change request
       properties:
         leverage:
           type: number
           description: "Target leverage. Must be one of: 71, 77, 81, 85."
+        symbol:
+          type: string
+          description: "Futures symbol. Defaults to BTCUSDT."
       required:
         - leverage
+
     LeverageResult:
       type: object
       properties:
@@ -410,24 +556,34 @@ components:
         - leverage
         - symbol
         - durationMs
+
+    KillBody:
+      type: object
+      properties:
+        symbol:
+          type: string
+          description: "Symbol to close all positions for. Defaults to BTCUSDT."
+
     MarginBody:
       type: object
-      description: Adjust isolated margin on an open position
       properties:
         amount:
           type: string
-          description: Positive USDT amount to add or remove. Example "50".
+          description: Positive USDT amount to add or remove.
         type:
           type: string
           enum: [ADD, REDUCE]
-          description: Direction of margin adjustment.
         side:
           type: string
           description: Position side (LONG or SHORT).
+        symbol:
+          type: string
+          description: "Futures symbol. Defaults to BTCUSDT."
       required:
         - amount
         - type
         - side
+
     MarginResult:
       type: object
       properties:
@@ -447,6 +603,14 @@ components:
         - type
         - amount
         - durationMs
+
+    SymbolBody:
+      type: object
+      properties:
+        symbol:
+          type: string
+          description: "Futures symbol for polling verification. Defaults to BTCUSDT."
+
     TradeResult:
       type: object
       properties:
@@ -458,6 +622,8 @@ components:
           type: string
         side:
           type: string
+        leverage:
+          type: number
         durationMs:
           type: number
       required:
@@ -465,6 +631,7 @@ components:
         - symbol
         - side
         - durationMs
+
     KillResult:
       type: object
       properties:
@@ -472,7 +639,6 @@ components:
           type: boolean
         status:
           type: string
-          description: "CLOSED if Bitunix confirmed flat, STILL_OPEN if positions remain after polling"
         remaining:
           type: number
         durationMs:
@@ -481,6 +647,7 @@ components:
         - ok
         - remaining
         - durationMs
+
     ClosePositionResult:
       type: object
       properties:
@@ -488,7 +655,6 @@ components:
           type: boolean
         status:
           type: string
-          description: "CLOSED if Bitunix confirmed position gone, STILL_OPEN if it remains after polling"
         positionId:
           type: string
         durationMs:
@@ -497,6 +663,7 @@ components:
         - ok
         - positionId
         - durationMs
+
     Position:
       type: object
       properties:
@@ -508,28 +675,22 @@ components:
           type: string
         qty:
           type: string
-          description: Order quantity in base coin (BTC)
         size:
           type: string
         marginMode:
           type: string
-          description: "ISOLATED or CROSS"
         positionMode:
           type: string
-          description: "ONE_WAY or HEDGE per position"
         leverage:
           type: string
         entryPrice:
           type: string
         liqPrice:
           type: string
-          description: Liquidation price
         unrealisedPnl:
           type: string
-          description: Unrealized PnL (maps to Bitunix unrealizedPNL)
         margin:
           type: string
-          description: Allocated margin amount
         realizedPNL:
           type: string
       required:
@@ -537,6 +698,7 @@ components:
         - symbol
         - side
         - unrealisedPnl
+
     PositionsResult:
       type: object
       properties:
@@ -548,10 +710,10 @@ components:
           type: number
         positionMode:
           type: string
-          description: Detected account position mode (ONE_WAY, HEDGE, or UNKNOWN)
       required:
         - positions
         - count
+
     LogEntry:
       type: object
       properties:
@@ -567,26 +729,23 @@ components:
           type: string
         remaining:
           type: number
-        durationMs:
-          type: number
-        error:
-          type: string
-        verification:
-          type: string
-        positionId:
-          type: string
         symbol:
           type: string
         amount:
           type: string
         leverageTarget:
           type: number
-        positionMode:
+        error:
           type: string
+        positionId:
+          type: string
+        durationMs:
+          type: number
       required:
         - ts
         - action
         - status
+
     LogsResult:
       type: object
       properties:
@@ -596,6 +755,15 @@ components:
             $ref: "#/components/schemas/LogEntry"
       required:
         - logs
+
+    ErrorResult:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+
     TriggerCloseBody:
       type: object
       properties:
@@ -610,10 +778,3 @@ components:
       required:
         - token
         - triggeredAt
-    ErrorResult:
-      type: object
-      properties:
-        error:
-          type: string
-      required:
-        - error

@@ -17,9 +17,12 @@ import type {
 } from "@tanstack/react-query";
 
 import type {
+  AccountResult,
   ClosePositionResult,
   ErrorResult,
+  GetPositionsParams,
   HealthStatus,
+  KillBody,
   KillResult,
   LeverageBody,
   LeverageResult,
@@ -27,6 +30,8 @@ import type {
   MarginBody,
   MarginResult,
   PositionsResult,
+  SymbolBody,
+  SymbolInfoResult,
   TradeBody,
   TradeResult,
   TriggerCloseBody,
@@ -42,7 +47,6 @@ type Awaited<O> = O extends AwaitedInput<infer T> ? T : never;
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
 /**
- * Returns server health status
  * @summary Health check
  */
 export const getHealthCheckUrl = () => {
@@ -118,8 +122,169 @@ export function useHealthCheck<
 }
 
 /**
- * Checks for existing BTCUSDT position, sets leverage to 81, submits market BUY order. Returns 409 if a position already exists.
- * @summary Open BTCUSDT long at market with 81x leverage
+ * @summary Get USDT futures account balance and equity
+ */
+export const getGetAccountUrl = () => {
+  return `/api/account`;
+};
+
+export const getAccount = async (
+  options?: RequestInit,
+): Promise<AccountResult> => {
+  return customFetch<AccountResult>(getGetAccountUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetAccountQueryKey = () => {
+  return [`/api/account`] as const;
+};
+
+export const getGetAccountQueryOptions = <
+  TData = Awaited<ReturnType<typeof getAccount>>,
+  TError = ErrorType<ErrorResult>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getAccount>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetAccountQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getAccount>>> = ({
+    signal,
+  }) => getAccount({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getAccount>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetAccountQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getAccount>>
+>;
+export type GetAccountQueryError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Get USDT futures account balance and equity
+ */
+
+export function useGetAccount<
+  TData = Awaited<ReturnType<typeof getAccount>>,
+  TError = ErrorType<ErrorResult>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getAccount>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetAccountQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Get leverage, margin mode and current position for a symbol
+ */
+export const getGetSymbolInfoUrl = (symbol: string) => {
+  return `/api/symbol/${symbol}/info`;
+};
+
+export const getSymbolInfo = async (
+  symbol: string,
+  options?: RequestInit,
+): Promise<SymbolInfoResult> => {
+  return customFetch<SymbolInfoResult>(getGetSymbolInfoUrl(symbol), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetSymbolInfoQueryKey = (symbol: string) => {
+  return [`/api/symbol/${symbol}/info`] as const;
+};
+
+export const getGetSymbolInfoQueryOptions = <
+  TData = Awaited<ReturnType<typeof getSymbolInfo>>,
+  TError = ErrorType<ErrorResult>,
+>(
+  symbol: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getSymbolInfo>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetSymbolInfoQueryKey(symbol);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getSymbolInfo>>> = ({
+    signal,
+  }) => getSymbolInfo(symbol, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!symbol,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getSymbolInfo>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetSymbolInfoQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getSymbolInfo>>
+>;
+export type GetSymbolInfoQueryError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Get leverage, margin mode and current position for a symbol
+ */
+
+export function useGetSymbolInfo<
+  TData = Awaited<ReturnType<typeof getSymbolInfo>>,
+  TError = ErrorType<ErrorResult>,
+>(
+  symbol: string,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getSymbolInfo>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetSymbolInfoQueryOptions(symbol, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Open a long market order
  */
 export const getTradeLongUrl = () => {
   return `/api/trade/long`;
@@ -182,7 +347,7 @@ export type TradeLongMutationBody = BodyType<TradeBody>;
 export type TradeLongMutationError = ErrorType<ErrorResult>;
 
 /**
- * @summary Open BTCUSDT long at market with 81x leverage
+ * @summary Open a long market order
  */
 export const useTradeLong = <
   TError = ErrorType<ErrorResult>,
@@ -205,8 +370,7 @@ export const useTradeLong = <
 };
 
 /**
- * Checks for existing BTCUSDT position, sets leverage to 81, submits market SELL order. Returns 409 if a position already exists.
- * @summary Open BTCUSDT short at market with 81x leverage
+ * @summary Open a short market order
  */
 export const getTradeShortUrl = () => {
   return `/api/trade/short`;
@@ -269,7 +433,7 @@ export type TradeShortMutationBody = BodyType<TradeBody>;
 export type TradeShortMutationError = ErrorType<ErrorResult>;
 
 /**
- * @summary Open BTCUSDT short at market with 81x leverage
+ * @summary Open a short market order
  */
 export const useTradeShort = <
   TError = ErrorType<ErrorResult>,
@@ -292,8 +456,7 @@ export const useTradeShort = <
 };
 
 /**
- * Immediately sets leverage on BTCUSDT futures account. Accepts 71, 77, 81, or 85.
- * @summary Set leverage (71x, 77x, 81x, or 85x)
+ * @summary Set leverage on exchange for a symbol
  */
 export const getSetLeverageUrl = () => {
   return `/api/leverage`;
@@ -356,7 +519,7 @@ export type SetLeverageMutationBody = BodyType<LeverageBody>;
 export type SetLeverageMutationError = ErrorType<ErrorResult>;
 
 /**
- * @summary Set leverage (71x, 77x, 81x, or 85x)
+ * @summary Set leverage on exchange for a symbol
  */
 export const useSetLeverage = <
   TError = ErrorType<ErrorResult>,
@@ -379,17 +542,21 @@ export const useSetLeverage = <
 };
 
 /**
- * Immediately closes all open futures positions on Bitunix with retry and verification
- * @summary Close all open positions
+ * @summary Close all open positions for a symbol and verify with Bitunix
  */
 export const getKillAllUrl = () => {
   return `/api/kill`;
 };
 
-export const killAll = async (options?: RequestInit): Promise<KillResult> => {
+export const killAll = async (
+  killBody?: KillBody,
+  options?: RequestInit,
+): Promise<KillResult> => {
   return customFetch<KillResult>(getKillAllUrl(), {
     ...options,
     method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(killBody),
   });
 };
 
@@ -400,14 +567,14 @@ export const getKillAllMutationOptions = <
   mutation?: UseMutationOptions<
     Awaited<ReturnType<typeof killAll>>,
     TError,
-    void,
+    { data: BodyType<KillBody> },
     TContext
   >;
   request?: SecondParameter<typeof customFetch>;
 }): UseMutationOptions<
   Awaited<ReturnType<typeof killAll>>,
   TError,
-  void,
+  { data: BodyType<KillBody> },
   TContext
 > => {
   const mutationKey = ["killAll"];
@@ -421,9 +588,11 @@ export const getKillAllMutationOptions = <
 
   const mutationFn: MutationFunction<
     Awaited<ReturnType<typeof killAll>>,
-    void
-  > = () => {
-    return killAll(requestOptions);
+    { data: BodyType<KillBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return killAll(data, requestOptions);
   };
 
   return { mutationFn, ...mutationOptions };
@@ -432,11 +601,11 @@ export const getKillAllMutationOptions = <
 export type KillAllMutationResult = NonNullable<
   Awaited<ReturnType<typeof killAll>>
 >;
-
+export type KillAllMutationBody = BodyType<KillBody>;
 export type KillAllMutationError = ErrorType<ErrorResult>;
 
 /**
- * @summary Close all open positions
+ * @summary Close all open positions for a symbol and verify with Bitunix
  */
 export const useKillAll = <
   TError = ErrorType<ErrorResult>,
@@ -445,58 +614,73 @@ export const useKillAll = <
   mutation?: UseMutationOptions<
     Awaited<ReturnType<typeof killAll>>,
     TError,
-    void,
+    { data: BodyType<KillBody> },
     TContext
   >;
   request?: SecondParameter<typeof customFetch>;
 }): UseMutationResult<
   Awaited<ReturnType<typeof killAll>>,
   TError,
-  void,
+  { data: BodyType<KillBody> },
   TContext
 > => {
   return useMutation(getKillAllMutationOptions(options));
 };
 
 /**
- * Returns all currently open futures positions on Bitunix, including detected position mode
- * @summary Get open positions
+ * @summary Get open positions (optionally filtered by symbol)
  */
-export const getGetPositionsUrl = () => {
-  return `/api/positions`;
+export const getGetPositionsUrl = (params?: GetPositionsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/positions?${stringifiedParams}`
+    : `/api/positions`;
 };
 
 export const getPositions = async (
+  params?: GetPositionsParams,
   options?: RequestInit,
 ): Promise<PositionsResult> => {
-  return customFetch<PositionsResult>(getGetPositionsUrl(), {
+  return customFetch<PositionsResult>(getGetPositionsUrl(params), {
     ...options,
     method: "GET",
   });
 };
 
-export const getGetPositionsQueryKey = () => {
-  return [`/api/positions`] as const;
+export const getGetPositionsQueryKey = (params?: GetPositionsParams) => {
+  return [`/api/positions`, ...(params ? [params] : [])] as const;
 };
 
 export const getGetPositionsQueryOptions = <
   TData = Awaited<ReturnType<typeof getPositions>>,
   TError = ErrorType<ErrorResult>,
->(options?: {
-  query?: UseQueryOptions<
-    Awaited<ReturnType<typeof getPositions>>,
-    TError,
-    TData
-  >;
-  request?: SecondParameter<typeof customFetch>;
-}) => {
+>(
+  params?: GetPositionsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPositions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
   const { query: queryOptions, request: requestOptions } = options ?? {};
 
-  const queryKey = queryOptions?.queryKey ?? getGetPositionsQueryKey();
+  const queryKey = queryOptions?.queryKey ?? getGetPositionsQueryKey(params);
 
   const queryFn: QueryFunction<Awaited<ReturnType<typeof getPositions>>> = ({
     signal,
-  }) => getPositions({ signal, ...requestOptions });
+  }) => getPositions(params, { signal, ...requestOptions });
 
   return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
     Awaited<ReturnType<typeof getPositions>>,
@@ -511,21 +695,24 @@ export type GetPositionsQueryResult = NonNullable<
 export type GetPositionsQueryError = ErrorType<ErrorResult>;
 
 /**
- * @summary Get open positions
+ * @summary Get open positions (optionally filtered by symbol)
  */
 
 export function useGetPositions<
   TData = Awaited<ReturnType<typeof getPositions>>,
   TError = ErrorType<ErrorResult>,
->(options?: {
-  query?: UseQueryOptions<
-    Awaited<ReturnType<typeof getPositions>>,
-    TError,
-    TData
-  >;
-  request?: SecondParameter<typeof customFetch>;
-}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
-  const queryOptions = getGetPositionsQueryOptions(options);
+>(
+  params?: GetPositionsParams,
+  options?: {
+    query?: UseQueryOptions<
+      Awaited<ReturnType<typeof getPositions>>,
+      TError,
+      TData
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetPositionsQueryOptions(params, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
     queryKey: QueryKey;
@@ -535,7 +722,6 @@ export function useGetPositions<
 }
 
 /**
- * Closes one specific position by positionId using flash_close_position
  * @summary Flash close a single position
  */
 export const getClosePositionUrl = (positionId: string) => {
@@ -544,11 +730,14 @@ export const getClosePositionUrl = (positionId: string) => {
 
 export const closePosition = async (
   positionId: string,
+  symbolBody?: SymbolBody,
   options?: RequestInit,
 ): Promise<ClosePositionResult> => {
   return customFetch<ClosePositionResult>(getClosePositionUrl(positionId), {
     ...options,
     method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(symbolBody),
   });
 };
 
@@ -559,14 +748,14 @@ export const getClosePositionMutationOptions = <
   mutation?: UseMutationOptions<
     Awaited<ReturnType<typeof closePosition>>,
     TError,
-    { positionId: string },
+    { positionId: string; data: BodyType<SymbolBody> },
     TContext
   >;
   request?: SecondParameter<typeof customFetch>;
 }): UseMutationOptions<
   Awaited<ReturnType<typeof closePosition>>,
   TError,
-  { positionId: string },
+  { positionId: string; data: BodyType<SymbolBody> },
   TContext
 > => {
   const mutationKey = ["closePosition"];
@@ -580,11 +769,11 @@ export const getClosePositionMutationOptions = <
 
   const mutationFn: MutationFunction<
     Awaited<ReturnType<typeof closePosition>>,
-    { positionId: string }
+    { positionId: string; data: BodyType<SymbolBody> }
   > = (props) => {
-    const { positionId } = props ?? {};
+    const { positionId, data } = props ?? {};
 
-    return closePosition(positionId, requestOptions);
+    return closePosition(positionId, data, requestOptions);
   };
 
   return { mutationFn, ...mutationOptions };
@@ -593,7 +782,7 @@ export const getClosePositionMutationOptions = <
 export type ClosePositionMutationResult = NonNullable<
   Awaited<ReturnType<typeof closePosition>>
 >;
-
+export type ClosePositionMutationBody = BodyType<SymbolBody>;
 export type ClosePositionMutationError = ErrorType<ErrorResult>;
 
 /**
@@ -606,21 +795,20 @@ export const useClosePosition = <
   mutation?: UseMutationOptions<
     Awaited<ReturnType<typeof closePosition>>,
     TError,
-    { positionId: string },
+    { positionId: string; data: BodyType<SymbolBody> },
     TContext
   >;
   request?: SecondParameter<typeof customFetch>;
 }): UseMutationResult<
   Awaited<ReturnType<typeof closePosition>>,
   TError,
-  { positionId: string },
+  { positionId: string; data: BodyType<SymbolBody> },
   TContext
 > => {
   return useMutation(getClosePositionMutationOptions(options));
 };
 
 /**
- * Adjusts the isolated margin of an open position. Amount is always a positive USDT value; type determines direction.
  * @summary Increase or reduce isolated margin on a position
  */
 export const getAdjustMarginUrl = (positionId: string) => {
@@ -708,8 +896,7 @@ export const useAdjustMargin = <
 };
 
 /**
- * Returns the last 50 kill switch action log entries
- * @summary Get kill switch action logs
+ * @summary Get audit log entries
  */
 export const getGetLogsUrl = () => {
   return `/api/logs`;
@@ -754,7 +941,7 @@ export type GetLogsQueryResult = NonNullable<
 export type GetLogsQueryError = ErrorType<ErrorResult>;
 
 /**
- * @summary Get kill switch action logs
+ * @summary Get audit log entries
  */
 
 export function useGetLogs<
@@ -774,8 +961,7 @@ export function useGetLogs<
 }
 
 /**
- * External trigger endpoint to close all positions, authenticated by INTERNAL_TRIGGER_TOKEN
- * @summary Authenticated external trigger close
+ * @summary External trigger close endpoint
  */
 export const getTriggerCloseUrl = () => {
   return `/api/trigger/close`;
@@ -838,7 +1024,7 @@ export type TriggerCloseMutationBody = BodyType<TriggerCloseBody>;
 export type TriggerCloseMutationError = ErrorType<ErrorResult>;
 
 /**
- * @summary Authenticated external trigger close
+ * @summary External trigger close endpoint
  */
 export const useTriggerClose = <
   TError = ErrorType<ErrorResult>,
