@@ -455,10 +455,14 @@ function MainApp() {
           </div>
         )}
 
-        {/* Position Cards */}
-        {hasPositions && (
-          <div className="space-y-3 mt-2">
-            <h3 className="text-xs font-bold tracking-widest text-[#888]">OPEN POSITIONS</h3>
+        {/* Position Cards — always visible */}
+        <div className="space-y-3 mt-2">
+          <h3 className="text-xs font-bold tracking-widest text-[#888]">OPEN POSITIONS</h3>
+          {!hasPositions ? (
+            <div className="border border-[#222] rounded bg-[#111] p-4 text-center text-[#555] text-xs font-bold tracking-widest">
+              {stateData == null ? "LOADING..." : "FLAT — NO OPEN POSITIONS"}
+            </div>
+          ) : (
             <div className="space-y-3">
               {positions.map((pos) => {
                 const isLong = pos.side.toUpperCase() === "LONG";
@@ -547,8 +551,8 @@ function MainApp() {
                 );
               })}
             </div>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Close All Button */}
         <div className="mt-4">
