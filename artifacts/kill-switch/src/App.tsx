@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { 
   useGetPositions, 
   useGetLogs, 
   useKillAll, 
+  useClosePosition,
   getGetPositionsQueryKey, 
   getGetLogsQueryKey 
 } from "@workspace/api-client-react";
@@ -12,7 +13,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { AlertCircle, AlertTriangle, CheckCircle2, ShieldAlert, Terminal, XCircle, Power, Lock } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, ShieldAlert, Terminal, XCircle, Power, Lock, Loader2 } from "lucide-react";
+import { Toaster } from "@/components/ui/sonner";
+import { toast } from "sonner";
 
 // Initialize Query Client
 const queryClient = new QueryClient({
@@ -39,18 +42,18 @@ function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   };
 
   return (
-    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-background text-foreground p-4">
+    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-background text-foreground p-4 font-mono">
       <Card className="w-full max-w-sm border-border bg-card">
         <CardHeader className="space-y-2 border-b border-border pb-6">
           <div className="flex items-center justify-center mb-2">
             <Lock className="h-12 w-12 text-muted-foreground" strokeWidth={1.5} />
           </div>
-          <CardTitle className="text-center text-xl tracking-widest text-primary font-mono uppercase">Authentication Required</CardTitle>
+          <CardTitle className="text-center text-xl tracking-widest text-primary uppercase">Authentication Required</CardTitle>
         </CardHeader>
         <CardContent className="pt-6">
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
-              <label htmlFor="password" className="text-xs font-mono tracking-wider text-muted-foreground uppercase">
+              <label htmlFor="password" className="text-xs tracking-wider text-muted-foreground uppercase">
                 Access Key
               </label>
               <Input
@@ -65,9 +68,9 @@ function PasswordScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
                 autoFocus
                 autoComplete="off"
               />
-              {error && <p className="text-destructive text-xs font-mono text-center mt-2">{error}</p>}
+              {error && <p className="text-destructive text-xs text-center mt-2">{error}</p>}
             </div>
-            <Button type="submit" className="w-full h-14 font-mono tracking-widest uppercase text-base" variant="secondary">
+            <Button type="submit" className="w-full h-14 tracking-widest uppercase text-base" variant="secondary">
               Initialize
             </Button>
           </form>
@@ -81,6 +84,7 @@ function MainApp() {
   const client = useQueryClient();
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [closingIds, setClosingIds] = useState<Set<string>>(new Set());
   
   const token = localStorage.getItem("killswitch_password") || "";
 
@@ -88,7 +92,7 @@ function MainApp() {
     request: { headers: { "x-key": token } },
     query: {
       queryKey: getGetPositionsQueryKey(),
-      refetchInterval: 10000,
+      refetchInterval: 5000,
     }
   });
 
@@ -96,7 +100,7 @@ function MainApp() {
     request: { headers: { "x-key": token } },
     query: {
       queryKey: getGetLogsQueryKey(),
-      refetchInterval: 30000,
+      refetchInterval: 10000,
     }
   });
 
@@ -105,11 +109,36 @@ function MainApp() {
     mutation: {
       onSuccess: () => {
         setIsConfirmOpen(false);
+        toast.success("Kill action executed successfully.");
         client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
         client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
       },
-      onError: () => {
-        // Kept open to show error or let user retry
+      onError: (err: any) => {
+        toast.error(`Kill action failed: ${err.message || "Unknown error"}`);
+        client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
+      }
+    }
+  });
+
+  const closePosition = useClosePosition({
+    request: { headers: { "x-key": token } },
+    mutation: {
+      onMutate: (vars) => {
+        setClosingIds(prev => new Set(prev).add(vars.positionId));
+      },
+      onSuccess: () => {
+        toast.success("Position closed successfully.");
+      },
+      onError: (err: any) => {
+        toast.error(`Failed to close position: ${err.message || "Unknown error"}`);
+      },
+      onSettled: (data, error, vars) => {
+        setClosingIds(prev => {
+          const next = new Set(prev);
+          next.delete(vars.positionId);
+          return next;
+        });
+        client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
         client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
       }
     }
@@ -121,21 +150,39 @@ function MainApp() {
   };
 
   const openCount = positionsData?.count ?? 0;
-  const isSafe = openCount === 0;
+  const isAnyClosing = closingIds.size > 0;
+  const isExecuting = killAll.isPending || isAnyClosing;
+  const isError = isPositionsError || killAll.isError || closePosition.isError;
+  const lastLog = logsData?.logs?.[0];
   
   // Status Bar Color logic
+  let statusText = "SYNCING...";
   let statusColor = "text-muted-foreground";
   let statusBg = "bg-muted/10";
   let StatusIcon = ShieldAlert;
-  
-  if (positionsData) {
+  let iconClass = "h-8 w-8";
+
+  if (isExecuting) {
+    statusText = "EXECUTING";
+    statusColor = "text-amber-500 animate-pulse";
+    statusBg = "bg-amber-500/10 border-amber-500/30";
+    StatusIcon = Loader2;
+    iconClass += " animate-spin";
+  } else if (isError) {
+    statusText = "ERROR";
+    statusColor = "text-destructive";
+    statusBg = "bg-destructive/10 border-destructive/30";
+    StatusIcon = XCircle;
+  } else if (positionsData) {
     if (openCount === 0) {
+      statusText = "READY";
       statusColor = "text-emerald-500";
-      statusBg = "bg-emerald-500/10";
+      statusBg = "bg-emerald-500/10 border-emerald-500/30";
       StatusIcon = CheckCircle2;
     } else {
-      statusColor = "text-amber-500";
-      statusBg = "bg-amber-500/10";
+      statusText = `${openCount} OPEN`;
+      statusColor = "text-destructive";
+      statusBg = "bg-destructive/10 border-destructive/30";
       StatusIcon = AlertTriangle;
     }
   }
@@ -169,38 +216,102 @@ function MainApp() {
 
       <main className="flex-1 flex flex-col p-4 gap-6 max-w-2xl mx-auto w-full">
         {/* STATUS PANEL */}
-        <div className={`border border-border rounded-md p-6 flex flex-col items-center justify-center ${statusBg} transition-colors duration-500`}>
+        <div className={`border rounded-md p-6 flex flex-col items-center justify-center ${statusBg} transition-colors duration-500 relative`}>
           <p className="text-sm tracking-widest mb-2 text-muted-foreground font-semibold">SYSTEM STATUS</p>
           <div className="flex items-center gap-3">
-            <StatusIcon className={`h-8 w-8 ${statusColor}`} />
+            <StatusIcon className={`${iconClass} ${statusColor}`} />
             <h2 className={`text-4xl font-bold tracking-tight ${statusColor}`}>
-              {positionsData ? `${openCount} OPEN` : "SYNCING..."}
+              {statusText}
             </h2>
           </div>
+          {lastLog && (
+            <p className="text-xs text-muted-foreground mt-4 opacity-70">
+              Last action: {format(new Date(lastLog.ts), "HH:mm:ss.SSS")}
+            </p>
+          )}
           {isPositionsError && (
-            <p className="text-destructive text-sm mt-4 font-bold flex items-center gap-1">
+            <p className="text-destructive text-sm mt-2 font-bold flex items-center gap-1">
               <XCircle className="h-4 w-4" /> CONNECTION ERROR
             </p>
           )}
         </div>
 
+        {/* POSITIONS LIST */}
+        <div className="flex flex-col gap-3">
+          <h3 className="text-xs font-bold tracking-widest text-muted-foreground mb-1">
+            OPEN POSITIONS
+          </h3>
+          {positionsData && openCount === 0 ? (
+            <div className="border border-border/50 border-dashed rounded-md p-8 flex items-center justify-center bg-card/30">
+              <span className="text-muted-foreground tracking-widest text-sm">NO OPEN POSITIONS</span>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {positionsData?.positions?.map((pos) => {
+                const isLong = pos.side.toUpperCase() === "LONG";
+                const pnl = parseFloat(pos.unrealisedPnl || "0");
+                const isPnlPositive = pnl >= 0;
+                const isClosing = closingIds.has(pos.positionId);
+
+                return (
+                  <div key={pos.positionId} className="flex items-center justify-between p-3 border border-border rounded-md bg-card">
+                    <div className="flex flex-col gap-1.5 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-sm truncate">{pos.symbol}</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded-sm font-bold tracking-wider ${isLong ? "bg-emerald-500/20 text-emerald-500" : "bg-destructive/20 text-destructive"}`}>
+                          {pos.side.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="text-xs text-muted-foreground flex items-center gap-3">
+                        <span>Sz: <span className="text-foreground">{pos.size}</span></span>
+                        <span>EP: <span className="text-foreground">{pos.entryPrice}</span></span>
+                      </div>
+                      <div className="text-[10px] text-muted-foreground/40 truncate max-w-[150px]" title={pos.positionId}>
+                        ID: {pos.positionId}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-4 pl-2 shrink-0">
+                      <div className={`text-sm font-bold text-right w-20 ${isPnlPositive ? 'text-emerald-500' : 'text-destructive'}`}>
+                        {isPnlPositive ? '+' : ''}{pnl.toFixed(4)}
+                      </div>
+                      <Button 
+                        variant="outline" 
+                        size="sm" 
+                        className="font-mono text-xs h-8 border-destructive/30 text-destructive hover:bg-destructive hover:text-destructive-foreground tracking-wider"
+                        disabled={isClosing || killAll.isPending}
+                        onClick={() => closePosition.mutate({ positionId: pos.positionId })}
+                      >
+                        {isClosing ? (
+                          <span className="flex items-center gap-1.5"><Loader2 className="h-3 w-3 animate-spin" /> CLOSING</span>
+                        ) : "CLOSE"}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* KILL BUTTON */}
-        <div className="flex-1 flex items-center justify-center py-8">
+        <div className="flex-1 flex items-center justify-center py-6">
           <button
-            disabled={killAll.isPending}
+            disabled={killAll.isPending || openCount === 0}
             onClick={() => setIsConfirmOpen(true)}
             className={`
-              w-full max-w-sm aspect-square rounded-full flex flex-col items-center justify-center
+              w-full max-w-[280px] aspect-square rounded-full flex flex-col items-center justify-center
               border-4 transition-all duration-200 uppercase tracking-widest font-bold shadow-2xl
               ${killAll.isPending 
                 ? 'border-destructive/50 bg-destructive/10 text-destructive animate-pulse' 
-                : 'border-destructive bg-destructive/10 text-destructive hover:bg-destructive/20 active:scale-95'
+                : openCount === 0
+                  ? 'border-muted bg-muted/5 text-muted-foreground opacity-50 cursor-not-allowed'
+                  : 'border-destructive bg-destructive/10 text-destructive hover:bg-destructive/20 active:scale-95'
               }
             `}
           >
-            <Power className="h-16 w-16 mb-4" strokeWidth={2.5} />
-            <span className="text-3xl">CLOSE ALL</span>
-            <span className="text-xl mt-1 opacity-80">NOW</span>
+            <Power className="h-14 w-14 mb-3" strokeWidth={2.5} />
+            <span className="text-2xl">CLOSE ALL</span>
+            <span className="text-lg mt-1 opacity-80">NOW</span>
           </button>
         </div>
 
@@ -210,22 +321,22 @@ function MainApp() {
             <span>ACTION LOG</span>
             <span className="text-[10px] opacity-50">LAST 50</span>
           </h3>
-          <div className="space-y-2 overflow-y-auto max-h-64 pr-2">
+          <div className="space-y-2 overflow-y-auto max-h-48 pr-2">
             {!logsData?.logs?.length ? (
               <p className="text-xs text-muted-foreground opacity-50 text-center py-4">NO RECENT ACTIONS</p>
             ) : (
-              logsData.logs.slice(0, 5).map((log, i) => (
+              logsData.logs.slice(0, 50).map((log, i) => (
                 <div key={i} className="flex flex-col sm:flex-row sm:items-center justify-between text-xs border-b border-border/50 pb-2 last:border-0 last:pb-0 gap-1">
-                  <span className="text-muted-foreground">
+                  <span className="text-muted-foreground shrink-0">
                     {format(new Date(log.ts), "HH:mm:ss.SSS")}
                   </span>
                   {log.error ? (
-                    <span className="text-destructive font-bold truncate max-w-[200px]" title={log.error}>
+                    <span className="text-destructive font-bold truncate max-w-[300px]" title={log.error}>
                       ERR: {log.error}
                     </span>
                   ) : (
-                    <span className="text-emerald-500 font-bold">
-                      REM: {log.remaining} ({log.durationMs}ms)
+                    <span className="text-emerald-500 font-bold truncate text-right">
+                      {log.action === "flash_close_position" ? `CLOSED POS (${log.durationMs}ms)` : `REM: ${log.remaining} (${log.durationMs}ms)`}
                     </span>
                   )}
                 </div>
@@ -262,7 +373,7 @@ function MainApp() {
               variant="outline"
               onClick={() => setIsConfirmOpen(false)}
               disabled={killAll.isPending}
-              className="flex-1 font-mono tracking-widest"
+              className="flex-1 font-mono tracking-widest border-border hover:bg-muted"
             >
               CANCEL
             </Button>
@@ -306,6 +417,8 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AppContent />
+      <Toaster theme="dark" position="top-center" />
     </QueryClientProvider>
   );
 }
+
