@@ -290,10 +290,12 @@ function MainApp() {
   const hasPositions = openCount > 0;
   const isTradeDisabled = isTrading || hasPositions || !amount.trim();
 
+  const isConnected = stateData != null;
+
   let statusText = "READY";
-  let statusColor = "text-[#888]";
-  let statusBorder = "border-[#333]";
-  let statusBg = "bg-transparent";
+  let statusColor = isConnected ? "text-green-500" : "text-[#888]";
+  let statusBorder = isConnected ? "border-green-500/50" : "border-[#333]";
+  let statusBg = isConnected ? "bg-green-500/5" : "bg-transparent";
 
   if (lastError) {
     statusText = "ERROR";
@@ -414,10 +416,10 @@ function MainApp() {
             <button
               disabled={isTradeDisabled}
               onClick={() => handleTrade("long")}
-              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-colors ${
+              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded border transition-colors ${
                 isTradeDisabled
-                  ? "bg-[#222] text-[#555] border border-[#333] cursor-not-allowed"
-                  : "bg-[#16a34a] text-white border border-[#15803d] hover:bg-[#15803d] active:scale-[0.98]"
+                  ? "bg-[#1a1a1a] text-[#555] border-[#2a2a2a] cursor-not-allowed"
+                  : "bg-[#1a1a1a] text-[#aaa] border-[#333] hover:border-[#555] hover:text-white active:scale-[0.98]"
               }`}
             >
               {executeTrade.isPending && executeTrade.variables?.direction === "long"
@@ -427,10 +429,10 @@ function MainApp() {
             <button
               disabled={isTradeDisabled}
               onClick={() => handleTrade("short")}
-              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded transition-colors ${
+              className={`flex-1 h-14 font-bold tracking-widest text-sm uppercase rounded border transition-colors ${
                 isTradeDisabled
-                  ? "bg-[#222] text-[#555] border border-[#333] cursor-not-allowed"
-                  : "bg-[#dc2626] text-white border border-[#b91c1c] hover:bg-[#b91c1c] active:scale-[0.98]"
+                  ? "bg-[#1a1a1a] text-[#555] border-[#2a2a2a] cursor-not-allowed"
+                  : "bg-[#1a1a1a] text-[#aaa] border-[#333] hover:border-[#555] hover:text-white active:scale-[0.98]"
               }`}
             >
               {executeTrade.isPending && executeTrade.variables?.direction === "short"
