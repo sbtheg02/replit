@@ -23,7 +23,6 @@ const TRIGGER_MAX_AGE_MS = 10_000;
 
 const SYMBOL = "BTCUSDT";
 const ALLOWED_LEVERAGES = [67, 77, 81, 85];
-const DEFAULT_LEVERAGE = parseInt(process.env["DEFAULT_LEVERAGE"] ?? "81", 10);
 
 const TRADE_LOCK_KEY = "trade_entry";
 const TRADE_LOCK_SECONDS = 3;
@@ -65,12 +64,17 @@ async function executeTrade(
     status: "requested",
     symbol: SYMBOL,
     amount,
-    leverageTarget: DEFAULT_LEVERAGE,
     exchangeEndpoint: "/api/v1/futures/trade/place_order",
   });
 
   try {
-    const positions = await getOpenPositions({ symbol: SYMBOL });
+    // Read current exchange state — do NOT override leverage.
+    // The user sets leverage explicitly via the /leverage endpoint before trading.
+    const [positions, lmm] = await Promise.all([
+      getOpenPositions({ symbol: SYMBOL }),
+      getLeverageMarginMode(SYMBOL),
+    ]);
+
     if (positions.length > 0) {
       release(TRADE_LOCK_KEY);
       logEvent({
@@ -86,25 +90,11 @@ async function executeTrade(
       return;
     }
 
-    const positionMode = await getPositionMode();
+    // positionMode: prefer value from leverage/margin endpoint; fall back to cache
+    const positionMode = (lmm?.positionMode as "ONE_WAY" | "HEDGE" | "UNKNOWN" | undefined)
+      ?? await getPositionMode();
 
-    try {
-      await setLeverage(SYMBOL, DEFAULT_LEVERAGE);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      release(TRADE_LOCK_KEY);
-      logEvent({
-        ts: Date.now(),
-        action: "set_leverage",
-        source: "manual_ui",
-        status: "error",
-        symbol: SYMBOL,
-        leverageTarget: DEFAULT_LEVERAGE,
-        error: message,
-      });
-      res.status(500).json({ error: `Leverage set failed: ${message}` });
-      return;
-    }
+    const currentLeverage = lmm?.leverage ?? null;
 
     const result = await placeMarketOrder({ symbol: SYMBOL, side, qty: amount, positionMode });
     const durationMs = Date.now() - start;
@@ -116,12 +106,19 @@ async function executeTrade(
       status: "submitted",
       symbol: SYMBOL,
       amount,
-      leverageTarget: DEFAULT_LEVERAGE,
+      leverageTarget: currentLeverage ?? undefined,
       positionMode,
       durationMs,
     });
 
-    res.json({ ok: true, orderId: result.orderId, symbol: SYMBOL, side: direction === "long" ? "LONG" : "SHORT", durationMs });
+    res.json({
+      ok: true,
+      orderId: result.orderId,
+      symbol: SYMBOL,
+      side: direction === "long" ? "LONG" : "SHORT",
+      leverage: currentLeverage,
+      durationMs,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
@@ -133,7 +130,6 @@ async function executeTrade(
       status: "error",
       symbol: SYMBOL,
       amount,
-      leverageTarget: DEFAULT_LEVERAGE,
       error: message,
       durationMs,
     });
