@@ -32,6 +32,7 @@ export const KillAllResponse = zod.object({
 export const GetPositionsResponse = zod.object({
   positions: zod.array(
     zod.object({
+      positionId: zod.string(),
       symbol: zod.string(),
       side: zod.string(),
       size: zod.string(),
@@ -43,6 +44,20 @@ export const GetPositionsResponse = zod.object({
 });
 
 /**
+ * Closes one specific position by positionId using flash_close_position
+ * @summary Flash close a single position
+ */
+export const ClosePositionParams = zod.object({
+  positionId: zod.coerce.string(),
+});
+
+export const ClosePositionResponse = zod.object({
+  ok: zod.boolean(),
+  positionId: zod.string(),
+  durationMs: zod.number(),
+});
+
+/**
  * Returns the last 50 kill switch action log entries
  * @summary Get kill switch action logs
  */
@@ -50,9 +65,31 @@ export const GetLogsResponse = zod.object({
   logs: zod.array(
     zod.object({
       ts: zod.number(),
+      action: zod.string(),
+      source: zod.string().optional(),
+      status: zod.string(),
+      exchangeEndpoint: zod.string().optional(),
       remaining: zod.number().optional(),
       durationMs: zod.number().optional(),
       error: zod.string().optional(),
+      verification: zod.string().optional(),
     }),
   ),
+});
+
+/**
+ * External trigger endpoint to close all positions, authenticated by INTERNAL_TRIGGER_TOKEN
+ * @summary Authenticated external trigger close
+ */
+export const TriggerCloseBody = zod.object({
+  token: zod.string(),
+  symbol: zod.string().optional(),
+  price: zod.number().optional(),
+  triggeredAt: zod.number(),
+});
+
+export const TriggerCloseResponse = zod.object({
+  ok: zod.boolean(),
+  remaining: zod.number(),
+  durationMs: zod.number(),
 });

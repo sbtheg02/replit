@@ -15,7 +15,14 @@ export interface KillResult {
   durationMs: number;
 }
 
+export interface ClosePositionResult {
+  ok: boolean;
+  positionId: string;
+  durationMs: number;
+}
+
 export interface Position {
+  positionId: string;
   symbol: string;
   side: string;
   size: string;
@@ -30,13 +37,25 @@ export interface PositionsResult {
 
 export interface LogEntry {
   ts: number;
+  action: string;
+  source?: string;
+  status: string;
+  exchangeEndpoint?: string;
   remaining?: number;
   durationMs?: number;
   error?: string;
+  verification?: string;
 }
 
 export interface LogsResult {
   logs: LogEntry[];
+}
+
+export interface TriggerCloseBody {
+  token: string;
+  symbol?: string;
+  price?: number;
+  triggeredAt: number;
 }
 
 export interface ErrorResult {

@@ -17,15 +17,17 @@ import type {
 } from "@tanstack/react-query";
 
 import type {
+  ClosePositionResult,
   ErrorResult,
   HealthStatus,
   KillResult,
   LogsResult,
   PositionsResult,
+  TriggerCloseBody,
 } from "./api.schemas";
 
 import { customFetch } from "../custom-fetch";
-import type { ErrorType } from "../custom-fetch";
+import type { ErrorType, BodyType } from "../custom-fetch";
 
 type AwaitedInput<T> = PromiseLike<T> | T;
 
@@ -266,6 +268,91 @@ export function useGetPositions<
 }
 
 /**
+ * Closes one specific position by positionId using flash_close_position
+ * @summary Flash close a single position
+ */
+export const getClosePositionUrl = (positionId: string) => {
+  return `/api/positions/${positionId}/close`;
+};
+
+export const closePosition = async (
+  positionId: string,
+  options?: RequestInit,
+): Promise<ClosePositionResult> => {
+  return customFetch<ClosePositionResult>(getClosePositionUrl(positionId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getClosePositionMutationOptions = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof closePosition>>,
+    TError,
+    { positionId: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof closePosition>>,
+  TError,
+  { positionId: string },
+  TContext
+> => {
+  const mutationKey = ["closePosition"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof closePosition>>,
+    { positionId: string }
+  > = (props) => {
+    const { positionId } = props ?? {};
+
+    return closePosition(positionId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ClosePositionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof closePosition>>
+>;
+
+export type ClosePositionMutationError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Flash close a single position
+ */
+export const useClosePosition = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof closePosition>>,
+    TError,
+    { positionId: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof closePosition>>,
+  TError,
+  { positionId: string },
+  TContext
+> => {
+  return useMutation(getClosePositionMutationOptions(options));
+};
+
+/**
  * Returns the last 50 kill switch action log entries
  * @summary Get kill switch action logs
  */
@@ -330,3 +417,90 @@ export function useGetLogs<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * External trigger endpoint to close all positions, authenticated by INTERNAL_TRIGGER_TOKEN
+ * @summary Authenticated external trigger close
+ */
+export const getTriggerCloseUrl = () => {
+  return `/api/trigger/close`;
+};
+
+export const triggerClose = async (
+  triggerCloseBody: TriggerCloseBody,
+  options?: RequestInit,
+): Promise<KillResult> => {
+  return customFetch<KillResult>(getTriggerCloseUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(triggerCloseBody),
+  });
+};
+
+export const getTriggerCloseMutationOptions = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof triggerClose>>,
+    TError,
+    { data: BodyType<TriggerCloseBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof triggerClose>>,
+  TError,
+  { data: BodyType<TriggerCloseBody> },
+  TContext
+> => {
+  const mutationKey = ["triggerClose"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof triggerClose>>,
+    { data: BodyType<TriggerCloseBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return triggerClose(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type TriggerCloseMutationResult = NonNullable<
+  Awaited<ReturnType<typeof triggerClose>>
+>;
+export type TriggerCloseMutationBody = BodyType<TriggerCloseBody>;
+export type TriggerCloseMutationError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Authenticated external trigger close
+ */
+export const useTriggerClose = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof triggerClose>>,
+    TError,
+    { data: BodyType<TriggerCloseBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof triggerClose>>,
+  TError,
+  { data: BodyType<TriggerCloseBody> },
+  TContext
+> => {
+  return useMutation(getTriggerCloseMutationOptions(options));
+};
