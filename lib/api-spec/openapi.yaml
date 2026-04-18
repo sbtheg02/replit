@@ -118,6 +118,45 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+  /leverage:
+    post:
+      operationId: setLeverage
+      tags: [trade]
+      summary: Set leverage (71x, 77x, 81x, or 85x)
+      description: Immediately sets leverage on BTCUSDT futures account. Accepts 71, 77, 81, or 85.
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LeverageBody"
+      responses:
+        "200":
+          description: Leverage set successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LeverageResult"
+        "400":
+          description: Invalid leverage value
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "500":
+          description: Exchange error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
   /kill:
     post:
       operationId: killAll
@@ -211,6 +250,57 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+  /positions/{positionId}/margin:
+    post:
+      operationId: adjustMargin
+      tags: [killswitch]
+      summary: Increase or reduce isolated margin on a position
+      description: Adjusts the isolated margin of an open position. Amount is always a positive USDT value; type determines direction.
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: positionId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MarginBody"
+      responses:
+        "200":
+          description: Margin adjusted successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MarginResult"
+        "400":
+          description: Invalid input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "409":
+          description: Margin lock active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "500":
+          description: Exchange error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
   /logs:
     get:
       operationId: getLogs
@@ -290,8 +380,73 @@ components:
         amount:
           type: string
           description: Order quantity in base coin (BTC). Example "0.001".
+        leverage:
+          type: number
+          description: "Leverage to set before placing order. Must be 71, 77, 81, or 85. Defaults to 81."
       required:
         - amount
+    LeverageBody:
+      type: object
+      description: Standalone leverage change request
+      properties:
+        leverage:
+          type: number
+          description: "Target leverage. Must be one of: 71, 77, 81, 85."
+      required:
+        - leverage
+    LeverageResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        leverage:
+          type: number
+        symbol:
+          type: string
+        durationMs:
+          type: number
+      required:
+        - ok
+        - leverage
+        - symbol
+        - durationMs
+    MarginBody:
+      type: object
+      description: Adjust isolated margin on an open position
+      properties:
+        amount:
+          type: string
+          description: Positive USDT amount to add or remove. Example "50".
+        type:
+          type: string
+          enum: [ADD, REDUCE]
+          description: Direction of margin adjustment.
+        side:
+          type: string
+          description: Position side (LONG or SHORT).
+      required:
+        - amount
+        - type
+        - side
+    MarginResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        positionId:
+          type: string
+        type:
+          type: string
+        amount:
+          type: string
+        durationMs:
+          type: number
+      required:
+        - ok
+        - positionId
+        - type
+        - amount
+        - durationMs
     TradeResult:
       type: object
       properties:

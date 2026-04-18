@@ -196,12 +196,45 @@ export async function setLeverage(
   const result = (await fetchBitunix(
     "/api/v1/futures/account/change_leverage",
     "POST",
-    { symbol, leverage: String(leverage) },
+    { symbol, leverage, marginCoin: "USDT" },
   )) as { code?: number; msg?: string };
 
   if (result.code !== 0) {
     throw new Error(
       `Leverage set failed (code=${result.code}): ${result.msg ?? JSON.stringify(result)}`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Margin adjustment (isolated positions only)
+// Amount is always positive USDT; type determines direction.
+// ---------------------------------------------------------------------------
+
+export async function adjustPositionMargin(params: {
+  symbol: string;
+  side: string;  // "LONG" or "SHORT"
+  amount: string; // positive number as string (USDT)
+  type: "ADD" | "REDUCE";
+}): Promise<void> {
+  // Bitunix uses positive amount for ADD, negative for REDUCE
+  const signedAmount =
+    params.type === "REDUCE" ? `-${params.amount}` : params.amount;
+
+  const result = (await fetchBitunix(
+    "/api/v1/futures/account/adjust_position_margin",
+    "POST",
+    {
+      symbol: params.symbol,
+      side: params.side.toUpperCase(),
+      amount: signedAmount,
+      marginCoin: "USDT",
+    },
+  )) as { code?: number; msg?: string };
+
+  if (result.code !== 0) {
+    throw new Error(
+      `Margin adjust failed (code=${result.code}): ${result.msg ?? JSON.stringify(result)}`,
     );
   }
 }

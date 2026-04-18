@@ -12,6 +12,7 @@ import {
   getOpenPositions,
   getPositionMode,
   setLeverage,
+  adjustPositionMargin,
   placeMarketOrder,
 } from "../lib/bitunix.js";
 import { logEvent, readLogs } from "../lib/actionLog.js";
@@ -24,7 +25,9 @@ const TRIGGER_TOKEN = process.env["INTERNAL_TRIGGER_TOKEN"];
 const TRIGGER_MAX_AGE_MS = 10_000;
 
 const SYMBOL = process.env["DEFAULT_SYMBOL"] ?? "BTCUSDT";
-const LEVERAGE_TARGET = parseInt(process.env["DEFAULT_LEVERAGE"] ?? "81", 10);
+const VALID_LEVERAGES = [71, 77, 81, 85] as const;
+type ValidLeverage = (typeof VALID_LEVERAGES)[number];
+const DEFAULT_LEVERAGE: ValidLeverage = 81;
 
 const TRADE_LOCK_KEY = "trade_entry";
 const TRADE_LOCK_SECONDS = 3;
@@ -190,6 +193,7 @@ async function executeKill(
 async function executeTrade(
   direction: "long" | "short",
   amount: string,
+  leverage: ValidLeverage,
   source: "manual_ui",
   res: Res,
 ): Promise<void> {
@@ -203,7 +207,7 @@ async function executeTrade(
     status: "requested",
     symbol: SYMBOL,
     amount,
-    leverageTarget: LEVERAGE_TARGET,
+    leverageTarget: leverage,
     exchangeEndpoint: "/api/v1/futures/trade/place_order",
   });
 
@@ -221,7 +225,7 @@ async function executeTrade(
         status: "blocked",
         symbol: SYMBOL,
         amount,
-        leverageTarget: LEVERAGE_TARGET,
+        leverageTarget: leverage,
         exchangeEndpoint: "/api/v1/futures/trade/place_order",
         error: `Existing ${SYMBOL} position detected`,
       });
@@ -235,14 +239,14 @@ async function executeTrade(
 
     // Set leverage — abort if it fails
     try {
-      await setLeverage(SYMBOL, LEVERAGE_TARGET);
+      await setLeverage(SYMBOL, leverage);
       logEvent({
         ts: Date.now(),
         action: "set_leverage",
         source,
         status: "success",
         symbol: SYMBOL,
-        leverageTarget: LEVERAGE_TARGET,
+        leverageTarget: leverage,
         positionMode,
         exchangeEndpoint: "/api/v1/futures/account/change_leverage",
       });
@@ -255,7 +259,7 @@ async function executeTrade(
         source,
         status: "error",
         symbol: SYMBOL,
-        leverageTarget: LEVERAGE_TARGET,
+        leverageTarget: leverage,
         exchangeEndpoint: "/api/v1/futures/account/change_leverage",
         error: message,
       });
@@ -279,7 +283,7 @@ async function executeTrade(
       status: "submitted",
       symbol: SYMBOL,
       amount,
-      leverageTarget: LEVERAGE_TARGET,
+      leverageTarget: leverage,
       positionMode,
       exchangeEndpoint: "/api/v1/futures/trade/place_order",
       durationMs,
@@ -290,6 +294,7 @@ async function executeTrade(
       orderId: result.orderId,
       symbol: SYMBOL,
       side: direction === "long" ? "LONG" : "SHORT",
+      leverage,
       durationMs,
     });
   } catch (err) {
@@ -304,7 +309,7 @@ async function executeTrade(
       status: "error",
       symbol: SYMBOL,
       amount,
-      leverageTarget: LEVERAGE_TARGET,
+      leverageTarget: leverage,
       exchangeEndpoint: "/api/v1/futures/trade/place_order",
       error: message,
       durationMs,
@@ -318,12 +323,62 @@ async function executeTrade(
 // Routes
 // ---------------------------------------------------------------------------
 
+// POST /leverage — standalone leverage change (71, 77, 81, or 85)
+router.post("/leverage", async (req, res) => {
+  if (!requireAppKey(req, res)) return;
+
+  const { leverage } = req.body as { leverage?: number };
+  if (!leverage || !(VALID_LEVERAGES as readonly number[]).includes(leverage)) {
+    res.status(400).json({
+      error: `Invalid leverage. Must be one of: ${VALID_LEVERAGES.join(", ")}`,
+    });
+    return;
+  }
+
+  const lev = leverage as ValidLeverage;
+  const start = Date.now();
+
+  try {
+    await setLeverage(SYMBOL, lev);
+    const durationMs = Date.now() - start;
+    logEvent({
+      ts: Date.now(),
+      action: "set_leverage",
+      source: "manual_ui",
+      status: "success",
+      symbol: SYMBOL,
+      leverageTarget: lev,
+      exchangeEndpoint: "/api/v1/futures/account/change_leverage",
+      durationMs,
+    });
+    res.json({ ok: true, leverage: lev, symbol: SYMBOL, durationMs });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const durationMs = Date.now() - start;
+    logEvent({
+      ts: Date.now(),
+      action: "set_leverage",
+      source: "manual_ui",
+      status: "error",
+      symbol: SYMBOL,
+      leverageTarget: lev,
+      exchangeEndpoint: "/api/v1/futures/account/change_leverage",
+      error: message,
+      durationMs,
+    });
+    res.status(500).json({ error: message });
+  }
+});
+
 // POST /trade/long
 router.post("/trade/long", async (req, res) => {
   if (!requireAppKey(req, res)) return;
 
-  const { amount } = req.body as { amount?: string };
+  const { amount, leverage } = req.body as { amount?: string; leverage?: number };
   const qty = String(amount ?? "").trim();
+  const lev: ValidLeverage = (VALID_LEVERAGES as readonly number[]).includes(leverage ?? 0)
+    ? (leverage as ValidLeverage)
+    : DEFAULT_LEVERAGE;
 
   if (!qty || isNaN(parseFloat(qty)) || parseFloat(qty) <= 0) {
     res.status(400).json({ error: "Invalid amount. Provide a positive numeric quantity." });
@@ -335,15 +390,18 @@ router.post("/trade/long", async (req, res) => {
     return;
   }
 
-  await executeTrade("long", qty, "manual_ui", res);
+  await executeTrade("long", qty, lev, "manual_ui", res);
 });
 
 // POST /trade/short
 router.post("/trade/short", async (req, res) => {
   if (!requireAppKey(req, res)) return;
 
-  const { amount } = req.body as { amount?: string };
+  const { amount, leverage } = req.body as { amount?: string; leverage?: number };
   const qty = String(amount ?? "").trim();
+  const lev: ValidLeverage = (VALID_LEVERAGES as readonly number[]).includes(leverage ?? 0)
+    ? (leverage as ValidLeverage)
+    : DEFAULT_LEVERAGE;
 
   if (!qty || isNaN(parseFloat(qty)) || parseFloat(qty) <= 0) {
     res.status(400).json({ error: "Invalid amount. Provide a positive numeric quantity." });
@@ -355,7 +413,7 @@ router.post("/trade/short", async (req, res) => {
     return;
   }
 
-  await executeTrade("short", qty, "manual_ui", res);
+  await executeTrade("short", qty, lev, "manual_ui", res);
 });
 
 // POST /kill — close all BTCUSDT positions
@@ -468,6 +526,76 @@ router.post("/positions/:positionId/close", async (req, res) => {
       error: message,
       durationMs,
       verification: "unknown",
+    });
+
+    release(lockKey);
+    res.status(500).json({ error: message });
+  }
+});
+
+// POST /positions/:positionId/margin — increase or reduce isolated margin
+router.post("/positions/:positionId/margin", async (req, res) => {
+  if (!requireAppKey(req, res)) return;
+
+  const { positionId } = req.params;
+  const { amount, type, side } = req.body as {
+    amount?: string;
+    type?: "ADD" | "REDUCE";
+    side?: string;
+  };
+
+  const amt = String(amount ?? "").trim();
+  if (!amt || isNaN(parseFloat(amt)) || parseFloat(amt) <= 0) {
+    res.status(400).json({ error: "Invalid amount. Provide a positive USDT amount." });
+    return;
+  }
+  if (type !== "ADD" && type !== "REDUCE") {
+    res.status(400).json({ error: "type must be ADD or REDUCE" });
+    return;
+  }
+  if (!side) {
+    res.status(400).json({ error: "side is required (LONG or SHORT)" });
+    return;
+  }
+
+  const lockKey = positionLockKey(`margin_${positionId}`);
+  if (!canFire(lockKey, 2)) {
+    res.status(409).json({ error: "Margin lock active. Wait before retrying." });
+    return;
+  }
+
+  const start = Date.now();
+
+  try {
+    await adjustPositionMargin({ symbol: SYMBOL, side, amount: amt, type });
+    const durationMs = Date.now() - start;
+
+    logEvent({
+      ts: Date.now(),
+      action: "adjust_margin",
+      source: "manual_ui",
+      status: "success",
+      symbol: SYMBOL,
+      positionId,
+      exchangeEndpoint: "/api/v1/futures/account/adjust_position_margin",
+      durationMs,
+    });
+
+    res.json({ ok: true, positionId, type, amount: amt, durationMs });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const durationMs = Date.now() - start;
+
+    logEvent({
+      ts: Date.now(),
+      action: "adjust_margin",
+      source: "manual_ui",
+      status: "error",
+      symbol: SYMBOL,
+      positionId,
+      exchangeEndpoint: "/api/v1/futures/account/adjust_position_margin",
+      error: message,
+      durationMs,
     });
 
     release(lockKey);

@@ -15,6 +15,54 @@ export interface HealthStatus {
 export interface TradeBody {
   /** Order quantity in base coin (BTC). Example "0.001". */
   amount: string;
+  /** Leverage to set before placing order. Must be 71, 77, 81, or 85. Defaults to 81. */
+  leverage?: number;
+}
+
+/**
+ * Standalone leverage change request
+ */
+export interface LeverageBody {
+  /** Target leverage. Must be one of: 71, 77, 81, 85. */
+  leverage: number;
+}
+
+export interface LeverageResult {
+  ok: boolean;
+  leverage: number;
+  symbol: string;
+  durationMs: number;
+}
+
+/**
+ * Direction of margin adjustment.
+ */
+export type MarginBodyType =
+  (typeof MarginBodyType)[keyof typeof MarginBodyType];
+
+export const MarginBodyType = {
+  ADD: "ADD",
+  REDUCE: "REDUCE",
+} as const;
+
+/**
+ * Adjust isolated margin on an open position
+ */
+export interface MarginBody {
+  /** Positive USDT amount to add or remove. Example "50". */
+  amount: string;
+  /** Direction of margin adjustment. */
+  type: MarginBodyType;
+  /** Position side (LONG or SHORT). */
+  side: string;
+}
+
+export interface MarginResult {
+  ok: boolean;
+  positionId: string;
+  type: string;
+  amount: string;
+  durationMs: number;
 }
 
 export interface TradeResult {

@@ -24,6 +24,12 @@ export const TradeLongBody = zod
     amount: zod
       .string()
       .describe('Order quantity in base coin (BTC). Example \"0.001\".'),
+    leverage: zod
+      .number()
+      .optional()
+      .describe(
+        "Leverage to set before placing order. Must be 71, 77, 81, or 85. Defaults to 81.",
+      ),
   })
   .describe("Trade entry request body");
 
@@ -44,6 +50,12 @@ export const TradeShortBody = zod
     amount: zod
       .string()
       .describe('Order quantity in base coin (BTC). Example \"0.001\".'),
+    leverage: zod
+      .number()
+      .optional()
+      .describe(
+        "Leverage to set before placing order. Must be 71, 77, 81, or 85. Defaults to 81.",
+      ),
   })
   .describe("Trade entry request body");
 
@@ -52,6 +64,25 @@ export const TradeShortResponse = zod.object({
   orderId: zod.string().optional(),
   symbol: zod.string(),
   side: zod.string(),
+  durationMs: zod.number(),
+});
+
+/**
+ * Immediately sets leverage on BTCUSDT futures account. Accepts 71, 77, 81, or 85.
+ * @summary Set leverage (71x, 77x, 81x, or 85x)
+ */
+export const SetLeverageBody = zod
+  .object({
+    leverage: zod
+      .number()
+      .describe("Target leverage. Must be one of: 71, 77, 81, 85."),
+  })
+  .describe("Standalone leverage change request");
+
+export const SetLeverageResponse = zod.object({
+  ok: zod.boolean(),
+  leverage: zod.number(),
+  symbol: zod.string(),
   durationMs: zod.number(),
 });
 
@@ -125,6 +156,34 @@ export const ClosePositionResponse = zod.object({
       "CLOSED if Bitunix confirmed position gone, STILL_OPEN if it remains after polling",
     ),
   positionId: zod.string(),
+  durationMs: zod.number(),
+});
+
+/**
+ * Adjusts the isolated margin of an open position. Amount is always a positive USDT value; type determines direction.
+ * @summary Increase or reduce isolated margin on a position
+ */
+export const AdjustMarginParams = zod.object({
+  positionId: zod.coerce.string(),
+});
+
+export const AdjustMarginBody = zod
+  .object({
+    amount: zod
+      .string()
+      .describe('Positive USDT amount to add or remove. Example \"50\".'),
+    type: zod
+      .enum(["ADD", "REDUCE"])
+      .describe("Direction of margin adjustment."),
+    side: zod.string().describe("Position side (LONG or SHORT)."),
+  })
+  .describe("Adjust isolated margin on an open position");
+
+export const AdjustMarginResponse = zod.object({
+  ok: zod.boolean(),
+  positionId: zod.string(),
+  type: zod.string(),
+  amount: zod.string(),
   durationMs: zod.number(),
 });
 

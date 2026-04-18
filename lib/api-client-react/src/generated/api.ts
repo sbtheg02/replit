@@ -21,7 +21,11 @@ import type {
   ErrorResult,
   HealthStatus,
   KillResult,
+  LeverageBody,
+  LeverageResult,
   LogsResult,
+  MarginBody,
+  MarginResult,
   PositionsResult,
   TradeBody,
   TradeResult,
@@ -288,6 +292,93 @@ export const useTradeShort = <
 };
 
 /**
+ * Immediately sets leverage on BTCUSDT futures account. Accepts 71, 77, 81, or 85.
+ * @summary Set leverage (71x, 77x, 81x, or 85x)
+ */
+export const getSetLeverageUrl = () => {
+  return `/api/leverage`;
+};
+
+export const setLeverage = async (
+  leverageBody: LeverageBody,
+  options?: RequestInit,
+): Promise<LeverageResult> => {
+  return customFetch<LeverageResult>(getSetLeverageUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(leverageBody),
+  });
+};
+
+export const getSetLeverageMutationOptions = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setLeverage>>,
+    TError,
+    { data: BodyType<LeverageBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setLeverage>>,
+  TError,
+  { data: BodyType<LeverageBody> },
+  TContext
+> => {
+  const mutationKey = ["setLeverage"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setLeverage>>,
+    { data: BodyType<LeverageBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return setLeverage(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetLeverageMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setLeverage>>
+>;
+export type SetLeverageMutationBody = BodyType<LeverageBody>;
+export type SetLeverageMutationError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Set leverage (71x, 77x, 81x, or 85x)
+ */
+export const useSetLeverage = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setLeverage>>,
+    TError,
+    { data: BodyType<LeverageBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof setLeverage>>,
+  TError,
+  { data: BodyType<LeverageBody> },
+  TContext
+> => {
+  return useMutation(getSetLeverageMutationOptions(options));
+};
+
+/**
  * Immediately closes all open futures positions on Bitunix with retry and verification
  * @summary Close all open positions
  */
@@ -526,6 +617,94 @@ export const useClosePosition = <
   TContext
 > => {
   return useMutation(getClosePositionMutationOptions(options));
+};
+
+/**
+ * Adjusts the isolated margin of an open position. Amount is always a positive USDT value; type determines direction.
+ * @summary Increase or reduce isolated margin on a position
+ */
+export const getAdjustMarginUrl = (positionId: string) => {
+  return `/api/positions/${positionId}/margin`;
+};
+
+export const adjustMargin = async (
+  positionId: string,
+  marginBody: MarginBody,
+  options?: RequestInit,
+): Promise<MarginResult> => {
+  return customFetch<MarginResult>(getAdjustMarginUrl(positionId), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(marginBody),
+  });
+};
+
+export const getAdjustMarginMutationOptions = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof adjustMargin>>,
+    TError,
+    { positionId: string; data: BodyType<MarginBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof adjustMargin>>,
+  TError,
+  { positionId: string; data: BodyType<MarginBody> },
+  TContext
+> => {
+  const mutationKey = ["adjustMargin"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof adjustMargin>>,
+    { positionId: string; data: BodyType<MarginBody> }
+  > = (props) => {
+    const { positionId, data } = props ?? {};
+
+    return adjustMargin(positionId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AdjustMarginMutationResult = NonNullable<
+  Awaited<ReturnType<typeof adjustMargin>>
+>;
+export type AdjustMarginMutationBody = BodyType<MarginBody>;
+export type AdjustMarginMutationError = ErrorType<ErrorResult>;
+
+/**
+ * @summary Increase or reduce isolated margin on a position
+ */
+export const useAdjustMargin = <
+  TError = ErrorType<ErrorResult>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof adjustMargin>>,
+    TError,
+    { positionId: string; data: BodyType<MarginBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof adjustMargin>>,
+  TError,
+  { positionId: string; data: BodyType<MarginBody> },
+  TContext
+> => {
+  return useMutation(getAdjustMarginMutationOptions(options));
 };
 
 /**
