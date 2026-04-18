@@ -28,22 +28,26 @@ See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and pa
 
 ## Artifacts
 
-### BTCUSDT 81x Control Panel (`artifacts/kill-switch`)
+### Bitunix Futures Control Panel (`artifacts/kill-switch`)
 - **URL**: `/` (root)
-- **Purpose**: Single-market, single-leverage isolated futures execution tool for BTCUSDT at 81x
+- **Purpose**: Multi-symbol futures execution dashboard — decision-first UI backed entirely by Bitunix REST + WebSocket
 - **Tech**: React + Vite, dark monospace cockpit theme, mobile-first
 - **Features**:
   - Password screen (localStorage `killswitch_password`)
-  - System state badge: READY / X OPEN / EXECUTING / ERROR
-  - Amount input (QTY in BTC)
-  - OPEN LONG 81x + OPEN SHORT 81x buttons (blocked when position exists)
-  - "CLOSE CURRENT POSITION FIRST" guard when BTCUSDT position is open
-  - Per-position CLOSE button via flash close
-  - CLOSE ALL NOW button with confirmation dialog
-  - Position mode badge (HEDGE / ONE_WAY / UNKNOWN)
-  - Leverage indicator (81x)
-  - Last action timestamp
-  - Collapsible audit log panel (last 5 entries)
+  - Editable favorites strip (localStorage `ks_favorites_v1`): add/remove pairs in edit mode, persists across sessions
+  - Multi-symbol prices via Bitunix WebSocket + REST fallback
+  - **Combined position+chart card** (single scrolling card):
+    - Header: pair name, FLAT/LONG/SHORT badge, leverage badge, margin mode badge
+    - OPEN state: UNREALIZED PNL hero (text-4xl, +/- coloured) + 2-col grid (ENTRY / MARK PRICE / MARGIN USED / LEVERAGE / SIZE / LIQ PRICE)
+    - FLAT state: clearly labelled MARK PRICE (text-3xl) + AVAILABLE / EQUITY account summary
+    - Embedded Heikin Ashi chart: default **3min / 10 candles**; tabs for 3min · 1h · 2h · 6h; yellow forming candle; time labels at first, mid, last candle; "NOW" label on active bar
+    - 1h countdown (seconds-precision) displayed alongside chart tabs
+    - CLOSE POSITION + MARGIN buttons appear below chart only when position is open
+  - Leverage selector: 71× / 77× / 81× / 85× (default 81×)
+  - QTY input (base-asset-aware label)
+  - LONG / SHORT market-order buttons
+  - CLOSE ALL NOW with confirmation dialog
+  - Collapsible account panel + audit log
   - Logout
 
 ### API Server (`artifacts/api-server`)

@@ -337,6 +337,11 @@ function use1hCountdown(): string {
   return text;
 }
 
+function fmtHHMM(ts: number): string {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 function CandleChart({ bars }: { bars: KlineBar[] }) {
   if (bars.length < 3) {
     return (
@@ -346,18 +351,18 @@ function CandleChart({ bars }: { bars: KlineBar[] }) {
     );
   }
 
+  const DISPLAY = 10;
   const ha = computeHeikinAshi(bars);
-  const visible = ha.slice(-2);
+  const visible = ha.slice(-DISPLAY);
   const n = visible.length;
 
-  const LABEL_H = 14;
+  const LABEL_H = 13;
   const W = 300;
-  const H = 120;
-  const padY = 8;
-  const chartH = H - LABEL_H;
-  const slotW = Math.floor(W / n);
-  const candleW = Math.min(90, Math.max(6, slotW - 20));
-  const padX = Math.floor((W - n * slotW) / 2);
+  const CHART_H = 100;
+  const H = CHART_H + LABEL_H;
+  const padY = 6;
+  const slotW = W / n;
+  const candleW = Math.max(4, Math.floor(slotW) - 6);
 
   const allPrices = visible.flatMap((b) => [b.high, b.low]);
   const priceMin = Math.min(...allPrices);
@@ -365,52 +370,45 @@ function CandleChart({ bars }: { bars: KlineBar[] }) {
   const priceRange = priceMax - priceMin || 1;
 
   const toY = (p: number) =>
-    padY + (1 - (p - priceMin) / priceRange) * (chartH - 2 * padY);
+    padY + (1 - (p - priceMin) / priceRange) * (CHART_H - 2 * padY);
 
-  const labels = n === 2 ? ["PREV", "NOW"] : visible.map((_, i) => String(i + 1));
+  // Label first, midpoint, and last candle only
+  const labelSet = new Set([0, Math.floor(n / 2), n - 1]);
 
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
       className="w-full"
-      style={{ height: 128 }}
+      style={{ height: H + 4 }}
       preserveAspectRatio="none"
     >
       {visible.map((bar, i) => {
         const isActive = i === n - 1;
         const isUp = bar.close >= bar.open;
         const color = isActive ? "#eab308" : isUp ? "#4ade80" : "#ef4444";
-        const fill = isActive ? "#ca8a04" : isUp ? "#16a34a" : "#dc2626";
+        const fill  = isActive ? "#ca8a04" : isUp ? "#16a34a" : "#dc2626";
 
-        const x = padX + i * slotW + Math.floor((slotW - candleW) / 2);
+        const slotX = i * slotW;
+        const x = slotX + (slotW - candleW) / 2;
         const bodyTop = toY(Math.max(bar.open, bar.close));
         const bodyBot = toY(Math.min(bar.open, bar.close));
-        const bodyH = Math.max(bodyBot - bodyTop, 1.5);
-        const wickX = x + candleW / 2;
-        const labelX = padX + i * slotW + slotW / 2;
+        const bodyH   = Math.max(bodyBot - bodyTop, 1.5);
+        const wickX   = slotX + slotW / 2;
+        const labelX  = slotX + slotW / 2;
 
         return (
           <g key={bar.ts}>
-            <line
-              x1={wickX} y1={toY(bar.high)}
-              x2={wickX} y2={toY(bar.low)}
-              stroke={color} strokeWidth={1.5}
-            />
-            <rect
-              x={x} y={bodyTop}
-              width={candleW} height={bodyH}
-              fill={fill}
-            />
-            <text
-              x={labelX} y={H - 1}
-              textAnchor="middle"
-              fontSize={8}
-              fill={color}
-              fontFamily="monospace"
-              letterSpacing={1}
-            >
-              {labels[i]}
-            </text>
+            <line x1={wickX} y1={toY(bar.high)} x2={wickX} y2={toY(bar.low)} stroke={color} strokeWidth={1} />
+            <rect x={x} y={bodyTop} width={candleW} height={bodyH} fill={fill} />
+            {labelSet.has(i) && (
+              <text
+                x={labelX} y={H - 1}
+                textAnchor={i === 0 ? "start" : i === n - 1 ? "end" : "middle"}
+                fontSize={7} fill={isActive ? "#eab308" : "#444"} fontFamily="monospace"
+              >
+                {isActive ? "NOW" : fmtHHMM(bar.ts)}
+              </text>
+            )}
           </g>
         );
       })}
@@ -607,11 +605,11 @@ function MainApp() {
   const [logsOpen, setLogsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [favsOpen, setFavsOpen] = useState(true);
-  const [chartInterval, setChartInterval] = useState<KlineInterval>("1h");
+  const [chartInterval, setChartInterval] = useState<KlineInterval>("3min");
   const [marginModal, setMarginModal] = useState<MarginModalState | null>(null);
 
   // ── Chart data
-  const klineBars = useKlines(selectedSymbol, chartInterval, token, 20);
+  const klineBars = useKlines(selectedSymbol, chartInterval, token, 30);
   const countdown1h = use1hCountdown();
 
   // ── Data queries
@@ -956,9 +954,10 @@ function MainApp() {
 
       <main className="flex-1 flex flex-col p-3 gap-3 max-w-xl mx-auto w-full pb-10">
 
-        {/* ── POSITION / PAIR CARD ──────────────── */}
-        {/* Symbol + badges */}
+        {/* ── POSITION + CHART CARD ─────────────── */}
         <div className="border border-[#2a2a2a] rounded bg-[#0f0f0f] p-4">
+
+          {/* Header row: pair + badges */}
           <div className="flex items-center justify-between mb-1">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-base font-bold tracking-wider text-white">{selectedSymbol}</span>
@@ -975,7 +974,7 @@ function MainApp() {
             {symbolLoading && !price && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#333]" />}
           </div>
 
-          {/* POSITION OPEN: PnL hero */}
+          {/* OPEN: PnL hero + position grid */}
           {hasPosition && pos ? (
             <>
               <div className="mt-3 mb-1">
@@ -985,7 +984,6 @@ function MainApp() {
                   <span className="text-base font-normal ml-1.5 text-[#555]">USDT</span>
                 </div>
               </div>
-
               <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm border-t border-[#1a1a1a] pt-3 mt-3">
                 {pos.entryPrice && (
                   <div>
@@ -1025,29 +1023,13 @@ function MainApp() {
                   </div>
                 )}
               </div>
-
-              <div className="flex gap-2 mt-3">
-                <button
-                  disabled={isClosing || isExecuting}
-                  onClick={() => closePosition.mutate({ positionId: pos.positionId ?? "", data: { symbol: selectedSymbol } })}
-                  className="flex-1 h-10 text-sm font-bold tracking-widest border border-[#444] rounded hover:bg-[#222] disabled:opacity-50 transition-colors"
-                >
-                  {isClosing ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : "CLOSE POSITION"}
-                </button>
-                <button
-                  disabled={isExecuting}
-                  onClick={() => setMarginModal({ positionId: pos.positionId ?? "", symbol: selectedSymbol, side: pos.side ?? "LONG", currentMargin: pos.margin ?? "" })}
-                  className="h-10 px-4 text-xs font-bold tracking-widest border border-[#2a2a2a] rounded hover:bg-[#111] disabled:opacity-40 transition-colors text-[#888]"
-                >
-                  MARGIN
-                </button>
-              </div>
             </>
           ) : (
-            /* FLAT: live price + account summary */
+            /* FLAT: clearly labeled mark price + account summary */
             <>
               <div className="mt-2">
-                <div className={`text-4xl font-bold tracking-tight tabular-nums leading-none ${priceColor}`}>
+                <div className="text-[9px] text-[#444] tracking-widest mb-0.5">MARK PRICE</div>
+                <div className="text-3xl font-bold tracking-tight tabular-nums leading-none text-white">
                   {price ? fmtPrice(price) : <span className="text-[#2a2a2a]">···</span>}
                   <span className="text-sm text-[#444] ml-2 font-normal">USDT</span>
                 </div>
@@ -1066,39 +1048,60 @@ function MainApp() {
               )}
             </>
           )}
-        </div>
 
-        {/* ── CHART AREA ────────────────────────── */}
-        <div className="border border-[#1f1f1f] rounded bg-[#090909] overflow-hidden">
-          <div className="flex items-center justify-between px-3 py-2 border-b border-[#141414]">
-            <div className="flex gap-1">
-              {KLINE_INTERVALS.map((iv) => (
-                <button
-                  key={iv}
-                  onClick={() => setChartInterval(iv)}
-                  className={`px-2 py-0.5 text-[10px] font-bold tracking-widest rounded transition-colors ${
-                    chartInterval === iv
-                      ? "bg-white text-black"
-                      : "text-[#444] hover:text-[#888] border border-[#1f1f1f] hover:border-[#333]"
-                  }`}
-                >
-                  {iv}
-                </button>
-              ))}
+          {/* ── Embedded Chart ─────────────────── */}
+          <div className="mt-3 pt-3 border-t border-[#161616]">
+            {/* Interval tabs + 1h countdown */}
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex gap-1">
+                {KLINE_INTERVALS.map((iv) => (
+                  <button
+                    key={iv}
+                    onClick={() => setChartInterval(iv)}
+                    className={`px-2 py-0.5 text-[10px] font-bold tracking-widest rounded transition-colors ${
+                      chartInterval === iv
+                        ? "bg-white text-black"
+                        : "text-[#444] hover:text-[#888] border border-[#222] hover:border-[#333]"
+                    }`}
+                  >
+                    {iv}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[9px] tabular-nums">
+                <span className="text-[#333]">1h closes </span>
+                <span className="text-[#4ade80] font-bold">{countdown1h}</span>
+              </div>
             </div>
-            <div className="text-[9px] text-[#333] tabular-nums">
-              1h <span className="text-[#222]">closes in</span> <span className="text-[#555]">{countdown1h}</span>
+            {/* HA legend */}
+            <div className="flex items-center gap-3 mb-1">
+              <span className="text-[8px] text-[#2a2a2a] tracking-widest font-bold">HA</span>
+              <span className="flex items-center gap-1 text-[8px] text-[#3a7a3a]"><span className="inline-block w-2 h-1.5 bg-[#16a34a] rounded-sm" />up</span>
+              <span className="flex items-center gap-1 text-[8px] text-[#7a3a3a]"><span className="inline-block w-2 h-1.5 bg-[#dc2626] rounded-sm" />dn</span>
+              <span className="flex items-center gap-1 text-[8px] text-[#7a6a00]"><span className="inline-block w-2 h-1.5 bg-yellow-600 rounded-sm" />forming</span>
             </div>
-          </div>
-          <div className="flex items-center gap-3 px-3 pt-1.5">
-            <span className="text-[8px] text-[#222] tracking-widest uppercase">Heikin Ashi</span>
-            <span className="flex items-center gap-1 text-[8px] text-[#3a7a3a]"><span className="inline-block w-2 h-1.5 bg-[#16a34a] rounded-sm" />up</span>
-            <span className="flex items-center gap-1 text-[8px] text-[#7a3a3a]"><span className="inline-block w-2 h-1.5 bg-[#dc2626] rounded-sm" />down</span>
-            <span className="flex items-center gap-1 text-[8px] text-[#7a6a00]"><span className="inline-block w-2 h-1.5 bg-yellow-600 rounded-sm" />forming</span>
-          </div>
-          <div className="px-2 pb-2">
             <CandleChart bars={klineBars} />
           </div>
+
+          {/* Close + Margin — only when position open */}
+          {hasPosition && pos && (
+            <div className="flex gap-2 mt-3 pt-3 border-t border-[#1a1a1a]">
+              <button
+                disabled={isClosing || isExecuting}
+                onClick={() => closePosition.mutate({ positionId: pos.positionId ?? "", data: { symbol: selectedSymbol } })}
+                className="flex-1 h-10 text-sm font-bold tracking-widest border border-[#444] rounded hover:bg-[#222] disabled:opacity-50 transition-colors"
+              >
+                {isClosing ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : "CLOSE POSITION"}
+              </button>
+              <button
+                disabled={isExecuting}
+                onClick={() => setMarginModal({ positionId: pos.positionId ?? "", symbol: selectedSymbol, side: pos.side ?? "LONG", currentMargin: pos.margin ?? "" })}
+                className="h-10 px-4 text-xs font-bold tracking-widest border border-[#2a2a2a] rounded hover:bg-[#111] disabled:opacity-40 transition-colors text-[#888]"
+              >
+                MARGIN
+              </button>
+            </div>
+          )}
         </div>
 
         {/* ── Warnings / Errors ─────────────────── */}
