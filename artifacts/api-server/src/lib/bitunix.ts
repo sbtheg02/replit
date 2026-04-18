@@ -97,6 +97,84 @@ async function fetchBitunix(
 }
 
 // ---------------------------------------------------------------------------
+// getPositionMode — detect ONE_WAY vs HEDGE from account endpoint
+// ---------------------------------------------------------------------------
+
+export type PositionMode = "ONE_WAY" | "HEDGE" | "UNKNOWN";
+
+let _positionModeCache: { mode: PositionMode; expiresAt: number } | null = null;
+
+export async function getPositionMode(): Promise<PositionMode> {
+  if (_positionModeCache && Date.now() < _positionModeCache.expiresAt) {
+    return _positionModeCache.mode;
+  }
+  try {
+    const json = (await fetchBitunix(
+      "/api/v1/futures/account",
+      "GET",
+      undefined,
+      { marginCoin: "USDT" },
+      3000,
+    )) as { code?: number | string; msg?: string; data?: Array<Record<string, unknown>> };
+
+    const accountItem = Array.isArray(json.data) ? json.data[0] : undefined;
+    const raw = accountItem?.["positionMode"] as string | undefined;
+    const mode: PositionMode =
+      raw === "ONE_WAY" ? "ONE_WAY" : raw === "HEDGE" ? "HEDGE" : "UNKNOWN";
+    _positionModeCache = { mode, expiresAt: Date.now() + 5 * 60 * 1000 };
+    logger.info({ mode }, "Position mode detected");
+    return mode;
+  } catch (err) {
+    logger.warn({ err }, "Failed to detect position mode, defaulting to UNKNOWN");
+    return "UNKNOWN";
+  }
+}
+
+export function invalidatePositionModeCache(): void {
+  _positionModeCache = null;
+}
+
+// ---------------------------------------------------------------------------
+// placeMarketOrder — POST /api/v1/futures/trade/place_order
+// ---------------------------------------------------------------------------
+
+export interface MarketOrderResult {
+  orderId?: string;
+}
+
+export async function placeMarketOrder(params: {
+  symbol: string;
+  side: "BUY" | "SELL";
+  qty: string;
+  positionMode: PositionMode;
+}): Promise<MarketOrderResult> {
+  const body: Record<string, string> = {
+    symbol: params.symbol,
+    side: params.side,
+    orderType: "MARKET",
+    qty: params.qty,
+  };
+
+  if (params.positionMode !== "ONE_WAY") {
+    body["tradeSide"] = "OPEN";
+  }
+
+  const result = (await fetchBitunix(
+    "/api/v1/futures/trade/place_order",
+    "POST",
+    body,
+  )) as { code?: number; msg?: string; data?: { orderId?: string } };
+
+  if (result.code !== 0) {
+    throw new Error(
+      `Place order failed (code=${result.code}): ${result.msg ?? JSON.stringify(result)}`,
+    );
+  }
+
+  return { orderId: result.data?.orderId };
+}
+
+// ---------------------------------------------------------------------------
 // getLeverageMarginMode — source of truth for current leverage & mode
 // GET /api/v1/futures/account/get_leverage_margin_mode
 // ---------------------------------------------------------------------------
