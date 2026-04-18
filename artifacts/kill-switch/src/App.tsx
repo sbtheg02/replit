@@ -90,21 +90,30 @@ function MainApp() {
   const [closingIds, setClosingIds] = useState<Set<string>>(new Set());
   const [isTrading, setIsTrading] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [verifyWarning, setVerifyWarning] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(true);
 
-  // Auto-clear lastError
+  // Auto-clear lastError after 10s
   useEffect(() => {
     if (!lastError) return;
     const timer = setTimeout(() => setLastError(null), 10000);
     return () => clearTimeout(timer);
   }, [lastError]);
 
+  // Auto-clear verifyWarning after 30s
+  useEffect(() => {
+    if (!verifyWarning) return;
+    const timer = setTimeout(() => setVerifyWarning(null), 30000);
+    return () => clearTimeout(timer);
+  }, [verifyWarning]);
+
   const { data: positionsData, isError: isPositionsError, error: positionsError } = useGetPositions({
     request: { headers: { "x-key": token } },
     query: {
       queryKey: getGetPositionsQueryKey(),
-      refetchInterval: 8000,
+      // Poll every 5s — Bitunix is the source of truth, never rely on local state
+      refetchInterval: 5000,
     }
   });
 
@@ -133,10 +142,18 @@ function MainApp() {
   const killAll = useKillAll({
     request: { headers: { "x-key": token } },
     mutation: {
-      onSuccess: () => {
+      onSuccess: (data) => {
         setIsConfirmOpen(false);
         setLastError(null);
-        toast.success("Kill action executed.");
+        // Backend polls Bitunix and returns status — do not assume closed from button click
+        if (data.status === "STILL_OPEN") {
+          setVerifyWarning(
+            `STILL OPEN — Bitunix reports ${data.remaining ?? "unknown"} position(s) remaining. Verify on exchange directly.`
+          );
+        } else {
+          setVerifyWarning(null);
+          toast.success("All positions closed — confirmed flat by Bitunix.");
+        }
         client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
         client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
       },
@@ -161,7 +178,15 @@ function MainApp() {
           next.delete(vars.positionId);
           return next;
         });
-        toast.success("Position closed.");
+        // Only show success when Bitunix confirms the position is gone
+        if (data.status === "STILL_OPEN") {
+          setVerifyWarning(
+            `Position ${vars.positionId.substring(0, 10)}... still appears on Bitunix. Verify on exchange.`
+          );
+        } else {
+          setVerifyWarning(null);
+          toast.success("Position closed — confirmed by Bitunix.");
+        }
         client.invalidateQueries({ queryKey: getGetPositionsQueryKey() });
         client.invalidateQueries({ queryKey: getGetLogsQueryKey() });
       },
@@ -299,6 +324,19 @@ function MainApp() {
           )}
         </div>
 
+        {/* Verification Warning — shown when Bitunix confirms position still open after close attempt */}
+        {verifyWarning && (
+          <div className="bg-amber-500/10 border border-amber-500 text-amber-400 p-3 rounded text-xs font-bold flex justify-between items-start gap-2 break-all tracking-wide">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>VERIFY: {verifyWarning}</span>
+            </div>
+            <button onClick={() => setVerifyWarning(null)} className="p-1 hover:bg-amber-500/20 rounded shrink-0">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Amount Input */}
         <div className="space-y-2">
           <label className="text-xs font-bold tracking-widest text-[#888]">QTY (BTC)</label>
@@ -369,11 +407,16 @@ function MainApp() {
                 return (
                   <div key={pos.positionId} className="border border-[#333] rounded bg-[#111] p-4 flex flex-col gap-3">
                     <div className="flex justify-between items-center border-b border-[#222] pb-3">
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-xl text-white">{pos.symbol}</span>
                         <span className={`text-xs px-2 py-0.5 rounded font-bold tracking-widest ${isLong ? "bg-[#16a34a]/20 text-[#4ade80]" : "bg-[#dc2626]/20 text-[#f87171]"}`}>
                           {pos.side.toUpperCase()}
                         </span>
+                        {pos.marginMode && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded border border-[#333] text-[#666] tracking-widest font-bold">
+                            {pos.marginMode.toUpperCase()}
+                          </span>
+                        )}
                       </div>
                       <button
                         disabled={isClosing || isExecuting}
@@ -395,14 +438,22 @@ function MainApp() {
                           {isPnlPositive ? '+' : ''}{pnl.toFixed(5)}
                         </span>
                       </div>
-                      <div className="flex flex-col">
-                        <span className="text-[#666] text-[10px] tracking-widest">ENTRY</span>
-                        <span className="text-[#ccc]">{pos.entryPrice}</span>
-                      </div>
+                      {pos.entryPrice && (
+                        <div className="flex flex-col">
+                          <span className="text-[#666] text-[10px] tracking-widest">ENTRY</span>
+                          <span className="text-[#ccc]">{pos.entryPrice}</span>
+                        </div>
+                      )}
                       {pos.markPrice && (
                         <div className="flex flex-col text-right">
                           <span className="text-[#666] text-[10px] tracking-widest">MARK</span>
                           <span className="text-[#ccc]">{pos.markPrice}</span>
+                        </div>
+                      )}
+                      {pos.liqPrice && (
+                        <div className="flex flex-col col-span-2">
+                          <span className="text-[#666] text-[10px] tracking-widest">LIQ PRICE</span>
+                          <span className="text-amber-500 font-bold">{pos.liqPrice}</span>
                         </div>
                       )}
                     </div>

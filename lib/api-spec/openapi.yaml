@@ -315,6 +315,9 @@ components:
       properties:
         ok:
           type: boolean
+        status:
+          type: string
+          description: "CLOSED if Bitunix confirmed flat, STILL_OPEN if positions remain after polling"
         remaining:
           type: number
         durationMs:
@@ -328,6 +331,9 @@ components:
       properties:
         ok:
           type: boolean
+        status:
+          type: string
+          description: "CLOSED if Bitunix confirmed position gone, STILL_OPEN if it remains after polling"
         positionId:
           type: string
         durationMs:
@@ -345,22 +351,32 @@ components:
           type: string
         side:
           type: string
+        qty:
+          type: string
+          description: Order quantity in base coin (BTC)
         size:
+          type: string
+        marginMode:
+          type: string
+          description: "ISOLATED or CROSS"
+        positionMode:
+          type: string
+          description: "ONE_WAY or HEDGE per position"
+        leverage:
           type: string
         entryPrice:
           type: string
         markPrice:
           type: string
-        unrealisedPnl:
+        liqPrice:
           type: string
-        leverage:
+          description: Liquidation price
+        unrealisedPnl:
           type: string
       required:
         - positionId
         - symbol
         - side
-        - size
-        - entryPrice
         - unrealisedPnl
     PositionsResult:
       type: object

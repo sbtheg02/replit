@@ -7,19 +7,21 @@ const BASE_URL = "https://fapi.bitunix.com";
 
 // ---------------------------------------------------------------------------
 // Signing
+// Bitunix private request signing: SHA256(SHA256(timestamp + nonce + payload + secret))
+// For POST requests: payload = JSON body string
+// For GET requests:  payload = URL query string (e.g. "symbol=BTCUSDT")
 // ---------------------------------------------------------------------------
 
-function sign(timestamp: string, nonce: string, body = ""): string {
-  // Official Bitunix signing: SHA256(SHA256(timestamp + nonce + body + secret))
-  const raw = `${timestamp}${nonce}${body}${API_SECRET}`;
+function sign(timestamp: string, nonce: string, payload = ""): string {
+  const raw = `${timestamp}${nonce}${payload}${API_SECRET}`;
   const first = crypto.createHash("sha256").update(raw).digest();
   return crypto.createHash("sha256").update(first).digest("hex");
 }
 
-function buildHeaders(body = ""): Record<string, string> {
+function buildHeaders(payload = ""): Record<string, string> {
   const timestamp = String(Date.now());
   const nonce = crypto.randomUUID().replace(/-/g, "");
-  const signature = sign(timestamp, nonce, body);
+  const signature = sign(timestamp, nonce, payload);
   return {
     "api-key": API_KEY ?? "",
     timestamp,
@@ -31,22 +33,32 @@ function buildHeaders(body = ""): Record<string, string> {
 
 // ---------------------------------------------------------------------------
 // Core fetch helper
+// queryParams are included in the URL and in the GET signature payload.
 // ---------------------------------------------------------------------------
 
 async function fetchBitunix(
   path: string,
   method: "GET" | "POST",
   body?: object,
+  queryParams?: Record<string, string>,
   timeoutMs = 5000,
 ): Promise<unknown> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
+  const queryStr = queryParams
+    ? new URLSearchParams(queryParams).toString()
+    : "";
   const bodyStr = body !== undefined ? JSON.stringify(body) : "";
-  const headers = buildHeaders(method === "POST" ? bodyStr : "");
+
+  // POST: sign the JSON body. GET: sign the query string.
+  const signPayload = method === "POST" ? bodyStr : queryStr;
+  const headers = buildHeaders(signPayload);
+
+  const url = queryStr ? `${BASE_URL}${path}?${queryStr}` : `${BASE_URL}${path}`;
 
   try {
-    const res = await fetch(`${BASE_URL}${path}`, {
+    const res = await fetch(url, {
       method,
       headers,
       body: method === "POST" ? bodyStr : undefined,
@@ -84,6 +96,7 @@ export async function getPositionMode(): Promise<PositionMode> {
     const json = (await fetchBitunix(
       "/api/v1/futures/account/get_account",
       "GET",
+      undefined,
       undefined,
       3000,
     )) as { data?: { positionMode?: string } };
@@ -146,8 +159,7 @@ export async function placeMarketOrder(params: {
     qty: params.qty,
   };
 
-  // tradeSide is required in HEDGE mode; include it when mode is HEDGE or UNKNOWN
-  // (safer to always include than to omit in hedge mode)
+  // tradeSide is required in HEDGE mode; include when mode is HEDGE or UNKNOWN
   if (params.positionMode !== "ONE_WAY") {
     body["tradeSide"] = "OPEN";
   }
@@ -168,20 +180,46 @@ export async function placeMarketOrder(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Existing exports
+// Position data
 // ---------------------------------------------------------------------------
 
 export interface RawPosition {
   positionId?: string;
   symbol?: string;
   side?: string;
-  size?: string;
   qty?: string;
+  size?: string;
+  marginMode?: string;
+  positionMode?: string;
+  leverage?: string;
   avgOpenPrice?: string;
   markPrice?: string;
+  liqPrice?: string;
   unrealisedPnl?: string;
-  leverage?: string;
+  unrealizedPNL?: string;
   [key: string]: unknown;
+}
+
+/**
+ * Fetch open/pending positions from Bitunix.
+ * Passing symbol filters server-side and is included in the GET signature.
+ */
+export async function getOpenPositions(params?: {
+  symbol?: string;
+  positionId?: string;
+}): Promise<RawPosition[]> {
+  const queryParams: Record<string, string> = {};
+  if (params?.symbol) queryParams["symbol"] = params.symbol;
+  if (params?.positionId) queryParams["positionId"] = params.positionId;
+
+  const json = (await fetchBitunix(
+    "/api/v1/futures/position/get_pending_positions",
+    "GET",
+    undefined,
+    Object.keys(queryParams).length > 0 ? queryParams : undefined,
+  )) as { data?: RawPosition[] };
+
+  return Array.isArray(json.data) ? json.data : [];
 }
 
 export async function closeAllPositions(symbol?: string): Promise<unknown> {
@@ -198,12 +236,4 @@ export async function flashClosePosition(positionId: string): Promise<unknown> {
   return fetchBitunix("/api/v1/futures/trade/flash_close_position", "POST", {
     positionId,
   });
-}
-
-export async function getOpenPositions(): Promise<RawPosition[]> {
-  const json = (await fetchBitunix(
-    "/api/v1/futures/position/get_pending_positions",
-    "GET",
-  )) as { data?: RawPosition[] };
-  return Array.isArray(json.data) ? json.data : [];
 }

@@ -26,7 +26,6 @@ const TRIGGER_MAX_AGE_MS = 10_000;
 const SYMBOL = process.env["DEFAULT_SYMBOL"] ?? "BTCUSDT";
 const LEVERAGE_TARGET = parseInt(process.env["DEFAULT_LEVERAGE"] ?? "81", 10);
 
-// Trade entry lock key — prevents double-tap on long/short buttons
 const TRADE_LOCK_KEY = "trade_entry";
 const TRADE_LOCK_SECONDS = 3;
 
@@ -47,6 +46,58 @@ function requireAppKey(req: Req, res: Res): boolean {
   return true;
 }
 
+/**
+ * Poll Bitunix until the symbol has no open positions, or we time out.
+ * Bitunix is the source of truth — we do not assume success from the close call alone.
+ */
+async function pollUntilFlat(
+  symbol: string,
+  maxPolls = 8,
+  intervalMs = 700,
+): Promise<{ status: "CLOSED" | "STILL_OPEN"; remaining: number }> {
+  for (let i = 0; i < maxPolls; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, intervalMs));
+    try {
+      const positions = await getOpenPositions({ symbol });
+      if (positions.length === 0) return { status: "CLOSED", remaining: 0 };
+    } catch {
+      // transient fetch error — continue polling
+    }
+  }
+  // Final definitive check
+  const final = await getOpenPositions({ symbol });
+  return {
+    status: final.length === 0 ? "CLOSED" : "STILL_OPEN",
+    remaining: final.length,
+  };
+}
+
+/**
+ * Poll Bitunix until a specific positionId is no longer in the pending list, or we time out.
+ */
+async function pollUntilPositionGone(
+  positionId: string,
+  symbol: string,
+  maxPolls = 6,
+  intervalMs = 600,
+): Promise<"CLOSED" | "STILL_OPEN"> {
+  for (let i = 0; i < maxPolls; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, intervalMs));
+    try {
+      const positions = await getOpenPositions({ symbol });
+      const stillOpen = positions.some((p) => p.positionId === positionId);
+      if (!stillOpen) return "CLOSED";
+    } catch {
+      // transient error — continue polling
+    }
+  }
+  return "STILL_OPEN";
+}
+
+// ---------------------------------------------------------------------------
+// Kill switch execution (used by /kill and /trigger/close)
+// ---------------------------------------------------------------------------
+
 async function executeKill(
   source: "manual_ui" | "trigger",
   res: Res,
@@ -59,41 +110,39 @@ async function executeKill(
     action: "kill",
     source,
     status: "requested",
+    symbol: SYMBOL,
     exchangeEndpoint: "/api/v1/futures/trade/close_all_position",
     verification: "pending",
     ...meta,
   });
 
-  let remaining = 999;
-
   try {
     await Promise.race([
-      closeAllPositions(),
+      closeAllPositions(SYMBOL),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Exchange timeout")), 4000),
+        setTimeout(() => reject(new Error("Exchange timeout")), 5000),
       ),
     ]);
 
-    await new Promise((r) => setTimeout(r, 500));
-    let positions = await getOpenPositions();
-    remaining = positions.length;
+    // Verify: poll Bitunix until flat or timeout (~5.6s)
+    let { status, remaining } = await pollUntilFlat(SYMBOL, 8, 700);
 
-    // No blind retry — only retry if verification confirms positions still open
-    if (remaining > 0) {
+    // If still open after first round, submit one more close and poll again
+    if (status === "STILL_OPEN") {
       logEvent({
         ts: Date.now(),
         action: "kill_retry",
         source,
         status: "retrying",
+        symbol: SYMBOL,
         exchangeEndpoint: "/api/v1/futures/trade/close_all_position",
         remaining,
-        verification: "open_positions_detected",
+        verification: "still_open_after_first_close",
       });
-
-      await closeAllPositions();
-      await new Promise((r) => setTimeout(r, 500));
-      positions = await getOpenPositions();
-      remaining = positions.length;
+      await closeAllPositions(SYMBOL);
+      const second = await pollUntilFlat(SYMBOL, 5, 700);
+      status = second.status;
+      remaining = second.remaining;
     }
 
     const durationMs = Date.now() - start;
@@ -102,15 +151,16 @@ async function executeKill(
       ts: Date.now(),
       action: "kill",
       source,
-      status: "success",
+      status: status === "CLOSED" ? "success" : "still_open",
+      symbol: SYMBOL,
       exchangeEndpoint: "/api/v1/futures/trade/close_all_position",
       remaining,
       durationMs,
-      verification: remaining === 0 ? "confirmed_flat" : "positions_remain",
+      verification: status === "CLOSED" ? "confirmed_flat" : "positions_remain",
       ...meta,
     });
 
-    res.json({ ok: true, remaining, durationMs });
+    res.json({ ok: true, status, remaining, durationMs });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
@@ -120,6 +170,7 @@ async function executeKill(
       action: "kill",
       source,
       status: "error",
+      symbol: SYMBOL,
       exchangeEndpoint: "/api/v1/futures/trade/close_all_position",
       error: message,
       durationMs,
@@ -133,7 +184,7 @@ async function executeKill(
 }
 
 // ---------------------------------------------------------------------------
-// Trade entry helper — shared by long and short
+// Trade entry (long/short)
 // ---------------------------------------------------------------------------
 
 async function executeTrade(
@@ -157,8 +208,8 @@ async function executeTrade(
   });
 
   try {
-    // Step 1: Check for existing BTCUSDT position — block entry if one exists
-    const positions = await getOpenPositions();
+    // Block entry if a BTCUSDT position already exists
+    const positions = await getOpenPositions({ symbol: SYMBOL });
     const existing = positions.filter((p) => p.symbol === SYMBOL);
 
     if (existing.length > 0) {
@@ -180,10 +231,9 @@ async function executeTrade(
       return;
     }
 
-    // Step 2: Detect position mode (cached for 5 min)
     const positionMode = await getPositionMode();
 
-    // Step 3: Set leverage — abort entry if this fails
+    // Set leverage — abort if it fails
     try {
       await setLeverage(SYMBOL, LEVERAGE_TARGET);
       logEvent({
@@ -213,7 +263,6 @@ async function executeTrade(
       return;
     }
 
-    // Step 4: Place market order
     const result = await placeMarketOrder({
       symbol: SYMBOL,
       side,
@@ -269,7 +318,7 @@ async function executeTrade(
 // Routes
 // ---------------------------------------------------------------------------
 
-// POST /trade/long — open BTCUSDT long at market, 81x leverage
+// POST /trade/long
 router.post("/trade/long", async (req, res) => {
   if (!requireAppKey(req, res)) return;
 
@@ -289,7 +338,7 @@ router.post("/trade/long", async (req, res) => {
   await executeTrade("long", qty, "manual_ui", res);
 });
 
-// POST /trade/short — open BTCUSDT short at market, 81x leverage
+// POST /trade/short
 router.post("/trade/short", async (req, res) => {
   if (!requireAppKey(req, res)) return;
 
@@ -309,7 +358,7 @@ router.post("/trade/short", async (req, res) => {
   await executeTrade("short", qty, "manual_ui", res);
 });
 
-// POST /kill — close all positions
+// POST /kill — close all BTCUSDT positions
 router.post("/kill", async (req, res) => {
   if (!requireAppKey(req, res)) return;
 
@@ -321,25 +370,31 @@ router.post("/kill", async (req, res) => {
   await executeKill("manual_ui", res);
 });
 
-// GET /positions — list open positions with position mode
+// GET /positions — live BTCUSDT positions from Bitunix
 router.get("/positions", async (req, res) => {
   if (!requireAppKey(req, res)) return;
 
   try {
     const [raw, positionMode] = await Promise.all([
-      getOpenPositions(),
+      getOpenPositions({ symbol: SYMBOL }),
       getPositionMode(),
     ]);
+
     const positions = raw.map((p) => ({
       positionId: p.positionId ?? "",
       symbol: p.symbol ?? "",
       side: p.side ?? "",
-      size: p.size ?? p.qty ?? "",
+      qty: p.qty ?? p.size ?? "",
+      size: p.qty ?? p.size ?? "",
+      marginMode: p.marginMode ?? "",
+      positionMode: p.positionMode ?? "",
+      leverage: p.leverage ?? "",
       entryPrice: p.avgOpenPrice ?? "",
       markPrice: p.markPrice ?? "",
-      unrealisedPnl: p.unrealisedPnl ?? "",
-      leverage: p.leverage ?? "",
+      liqPrice: p.liqPrice ?? "",
+      unrealisedPnl: p.unrealisedPnl ?? p.unrealizedPNL ?? "",
     }));
+
     res.json({ positions, count: positions.length, positionMode });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -347,7 +402,7 @@ router.get("/positions", async (req, res) => {
   }
 });
 
-// POST /positions/:positionId/close — flash close a single position
+// POST /positions/:positionId/close — flash close a single position, then verify
 router.post("/positions/:positionId/close", async (req, res) => {
   if (!requireAppKey(req, res)) return;
 
@@ -366,6 +421,7 @@ router.post("/positions/:positionId/close", async (req, res) => {
     action: "flash_close",
     source: "manual_ui",
     status: "requested",
+    symbol: SYMBOL,
     exchangeEndpoint: "/api/v1/futures/trade/flash_close_position",
     positionId,
     verification: "pending",
@@ -375,24 +431,27 @@ router.post("/positions/:positionId/close", async (req, res) => {
     await Promise.race([
       flashClosePosition(positionId),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Exchange timeout")), 4000),
+        setTimeout(() => reject(new Error("Exchange timeout")), 5000),
       ),
     ]);
 
+    // Verify with Bitunix: poll until positionId disappears from pending list
+    const status = await pollUntilPositionGone(positionId, SYMBOL, 6, 600);
     const durationMs = Date.now() - start;
 
     logEvent({
       ts: Date.now(),
       action: "flash_close",
       source: "manual_ui",
-      status: "success",
+      status: status === "CLOSED" ? "success" : "still_open",
+      symbol: SYMBOL,
       exchangeEndpoint: "/api/v1/futures/trade/flash_close_position",
       positionId,
       durationMs,
-      verification: "submitted",
+      verification: status === "CLOSED" ? "confirmed_gone" : "still_in_pending_list",
     });
 
-    res.json({ ok: true, positionId, durationMs });
+    res.json({ ok: true, status, positionId, durationMs });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
@@ -402,6 +461,7 @@ router.post("/positions/:positionId/close", async (req, res) => {
       action: "flash_close",
       source: "manual_ui",
       status: "error",
+      symbol: SYMBOL,
       exchangeEndpoint: "/api/v1/futures/trade/flash_close_position",
       positionId,
       error: message,
@@ -414,14 +474,14 @@ router.post("/positions/:positionId/close", async (req, res) => {
   }
 });
 
-// GET /logs — return recent audit log entries
+// GET /logs — recent audit entries
 router.get("/logs", (req, res) => {
   if (!requireAppKey(req, res)) return;
   const logs = readLogs(50);
   res.json({ logs });
 });
 
-// POST /trigger/close — authenticated external trigger endpoint
+// POST /trigger/close — external trigger endpoint
 router.post("/trigger/close", async (req, res) => {
   const { token, symbol, price: triggerPrice, triggeredAt } = req.body as {
     token?: string;
@@ -445,10 +505,7 @@ router.post("/trigger/close", async (req, res) => {
     return;
   }
 
-  await executeKill("trigger", res, {
-    triggerPrice,
-    triggerSymbol: symbol,
-  });
+  await executeKill("trigger", res, { triggerPrice, triggerSymbol: symbol });
 });
 
 export default router;

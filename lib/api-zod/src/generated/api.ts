@@ -61,6 +61,12 @@ export const TradeShortResponse = zod.object({
  */
 export const KillAllResponse = zod.object({
   ok: zod.boolean(),
+  status: zod
+    .string()
+    .optional()
+    .describe(
+      "CLOSED if Bitunix confirmed flat, STILL_OPEN if positions remain after polling",
+    ),
   remaining: zod.number(),
   durationMs: zod.number(),
 });
@@ -75,11 +81,21 @@ export const GetPositionsResponse = zod.object({
       positionId: zod.string(),
       symbol: zod.string(),
       side: zod.string(),
-      size: zod.string(),
-      entryPrice: zod.string(),
-      markPrice: zod.string().optional(),
-      unrealisedPnl: zod.string(),
+      qty: zod
+        .string()
+        .optional()
+        .describe("Order quantity in base coin (BTC)"),
+      size: zod.string().optional(),
+      marginMode: zod.string().optional().describe("ISOLATED or CROSS"),
+      positionMode: zod
+        .string()
+        .optional()
+        .describe("ONE_WAY or HEDGE per position"),
       leverage: zod.string().optional(),
+      entryPrice: zod.string().optional(),
+      markPrice: zod.string().optional(),
+      liqPrice: zod.string().optional().describe("Liquidation price"),
+      unrealisedPnl: zod.string(),
     }),
   ),
   count: zod.number(),
@@ -99,6 +115,12 @@ export const ClosePositionParams = zod.object({
 
 export const ClosePositionResponse = zod.object({
   ok: zod.boolean(),
+  status: zod
+    .string()
+    .optional()
+    .describe(
+      "CLOSED if Bitunix confirmed position gone, STILL_OPEN if it remains after polling",
+    ),
   positionId: zod.string(),
   durationMs: zod.number(),
 });
@@ -141,6 +163,12 @@ export const TriggerCloseBody = zod.object({
 
 export const TriggerCloseResponse = zod.object({
   ok: zod.boolean(),
+  status: zod
+    .string()
+    .optional()
+    .describe(
+      "CLOSED if Bitunix confirmed flat, STILL_OPEN if positions remain after polling",
+    ),
   remaining: zod.number(),
   durationMs: zod.number(),
 });

@@ -27,12 +27,16 @@ export interface TradeResult {
 
 export interface KillResult {
   ok: boolean;
+  /** CLOSED if Bitunix confirmed flat, STILL_OPEN if positions remain after polling */
+  status?: string;
   remaining: number;
   durationMs: number;
 }
 
 export interface ClosePositionResult {
   ok: boolean;
+  /** CLOSED if Bitunix confirmed position gone, STILL_OPEN if it remains after polling */
+  status?: string;
   positionId: string;
   durationMs: number;
 }
@@ -41,11 +45,19 @@ export interface Position {
   positionId: string;
   symbol: string;
   side: string;
-  size: string;
-  entryPrice: string;
-  markPrice?: string;
-  unrealisedPnl: string;
+  /** Order quantity in base coin (BTC) */
+  qty?: string;
+  size?: string;
+  /** ISOLATED or CROSS */
+  marginMode?: string;
+  /** ONE_WAY or HEDGE per position */
+  positionMode?: string;
   leverage?: string;
+  entryPrice?: string;
+  markPrice?: string;
+  /** Liquidation price */
+  liqPrice?: string;
+  unrealisedPnl: string;
 }
 
 export interface PositionsResult {

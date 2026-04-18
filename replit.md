@@ -80,10 +80,17 @@ See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and pa
 - `KILL_COOLDOWN` — (optional, default 3) cooldown seconds between CLOSE ALL calls
 - `INTERNAL_TRIGGER_TOKEN` — (optional) secret token for `/api/trigger/close` external endpoint
 
-## Operational rules
+## Operational rules — Bitunix as source of truth
+- All position state comes from Bitunix, never from local cache or button-click assumptions
+- GET /api/positions filters by `symbol=BTCUSDT` and includes the query string in the signing payload (required for GET with query params)
+- Position polling interval: 5s (frontend), burst-invalidated after any action
+- Close All: polls Bitunix up to 8×700ms (~5.6s) before returning. If still open after first round, retries close and polls again. Returns `status: "CLOSED" | "STILL_OPEN"`
+- Flash Close: polls Bitunix up to 6×600ms (~3.6s) for the specific positionId to disappear. Returns `status: "CLOSED" | "STILL_OPEN"`
+- UI shows amber VERIFY warning when backend returns STILL_OPEN — never shows "Closed" without Bitunix confirmation
 - Block new BTCUSDT entries if any BTCUSDT position already exists (returns 409)
 - Set leverage before every entry order; abort if leverage set fails
 - No blind retries: only retry CLOSE ALL if verification confirms positions still open
 - Per-position lock prevents duplicate flash-close requests within 1 second
 - All secrets stay server-side only — never exposed to browser
-- Position mode detected lazily and cached; includestradeSide: "OPEN" in hedge and unknown modes
+- Position mode detected lazily and cached; includes tradeSide: "OPEN" in hedge and unknown modes
+- Position fields exposed: positionId, symbol, side, qty, marginMode, positionMode, leverage, entryPrice, markPrice, liqPrice, unrealisedPnl
