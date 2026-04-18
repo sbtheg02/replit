@@ -366,12 +366,16 @@ components:
           type: string
         entryPrice:
           type: string
-        markPrice:
-          type: string
         liqPrice:
           type: string
           description: Liquidation price
         unrealisedPnl:
+          type: string
+          description: Unrealized PnL (maps to Bitunix unrealizedPNL)
+        margin:
+          type: string
+          description: Allocated margin amount
+        realizedPNL:
           type: string
       required:
         - positionId

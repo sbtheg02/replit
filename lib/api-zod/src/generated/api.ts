@@ -93,9 +93,12 @@ export const GetPositionsResponse = zod.object({
         .describe("ONE_WAY or HEDGE per position"),
       leverage: zod.string().optional(),
       entryPrice: zod.string().optional(),
-      markPrice: zod.string().optional(),
       liqPrice: zod.string().optional().describe("Liquidation price"),
-      unrealisedPnl: zod.string(),
+      unrealisedPnl: zod
+        .string()
+        .describe("Unrealized PnL (maps to Bitunix unrealizedPNL)"),
+      margin: zod.string().optional().describe("Allocated margin amount"),
+      realizedPNL: zod.string().optional(),
     }),
   ),
   count: zod.number(),

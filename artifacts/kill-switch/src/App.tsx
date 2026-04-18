@@ -444,10 +444,10 @@ function MainApp() {
                           <span className="text-[#ccc]">{pos.entryPrice}</span>
                         </div>
                       )}
-                      {pos.markPrice && (
+                      {pos.margin && (
                         <div className="flex flex-col text-right">
-                          <span className="text-[#666] text-[10px] tracking-widest">MARK</span>
-                          <span className="text-[#ccc]">{pos.markPrice}</span>
+                          <span className="text-[#666] text-[10px] tracking-widest">MARGIN</span>
+                          <span className="text-[#ccc]">{pos.margin}</span>
                         </div>
                       )}
                       {pos.liqPrice && (

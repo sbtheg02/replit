@@ -6,34 +6,61 @@ const API_SECRET = process.env["BITUNIX_API_SECRET"];
 const BASE_URL = "https://fapi.bitunix.com";
 
 // ---------------------------------------------------------------------------
-// Signing
-// Bitunix private request signing: SHA256(SHA256(timestamp + nonce + payload + secret))
-// For POST requests: payload = JSON body string
-// For GET requests:  payload = URL query string (e.g. "symbol=BTCUSDT")
+// Signing — Bitunix double-SHA256
+//
+// Official formula (https://openapidoc.bitunix.com/doc/common/sign.html):
+//   digest = SHA256(nonce + timestamp + apiKey + queryParams + body)
+//   sign   = SHA256(digest + secretKey)
+//
+// queryParams: for GET, strip all '=' and '&' from the query string.
+//   e.g. ?symbol=BTCUSDT  →  "symbolBTCUSDT"
+// body: for POST, compact JSON with no extra spaces.
+//       for GET, body = "".
 // ---------------------------------------------------------------------------
 
-function sign(timestamp: string, nonce: string, payload = ""): string {
-  const raw = `${timestamp}${nonce}${payload}${API_SECRET}`;
-  const first = crypto.createHash("sha256").update(raw).digest();
-  return crypto.createHash("sha256").update(first).digest("hex");
+function sha256hex(s: string): string {
+  return crypto.createHash("sha256").update(s, "utf8").digest("hex");
 }
 
-function buildHeaders(payload = ""): Record<string, string> {
+/**
+ * Convert a URLSearchParams-style query string to the Bitunix signature format:
+ * all '=' and '&' characters removed, keys and values concatenated.
+ * e.g. "symbol=BTCUSDT&side=LONG" → "symbolBTCUSDTsideLONG"
+ */
+function toSignQueryParams(queryStr: string): string {
+  return queryStr.replace(/[=&]/g, "");
+}
+
+function buildSign(
+  nonce: string,
+  timestamp: string,
+  queryParams: string,
+  body: string,
+): string {
+  const digest = sha256hex(
+    nonce + timestamp + (API_KEY ?? "") + queryParams + body,
+  );
+  return sha256hex(digest + (API_SECRET ?? ""));
+}
+
+function buildHeaders(queryParams: string, body: string): Record<string, string> {
   const timestamp = String(Date.now());
   const nonce = crypto.randomUUID().replace(/-/g, "");
-  const signature = sign(timestamp, nonce, payload);
+  const signature = buildSign(nonce, timestamp, queryParams, body);
   return {
     "api-key": API_KEY ?? "",
     timestamp,
     nonce,
     sign: signature,
     "Content-Type": "application/json",
+    language: "en-US",
   };
 }
 
 // ---------------------------------------------------------------------------
 // Core fetch helper
-// queryParams are included in the URL and in the GET signature payload.
+// queryParams are included in the URL; only their keys+values (no separators)
+// are included in the signature per the Bitunix spec.
 // ---------------------------------------------------------------------------
 
 async function fetchBitunix(
@@ -51,9 +78,10 @@ async function fetchBitunix(
     : "";
   const bodyStr = body !== undefined ? JSON.stringify(body) : "";
 
-  // POST: sign the JSON body. GET: sign the query string.
-  const signPayload = method === "POST" ? bodyStr : queryStr;
-  const headers = buildHeaders(signPayload);
+  // For GET: sign the stripped query params. For POST: sign the body.
+  const signQueryParams = method === "GET" ? toSignQueryParams(queryStr) : "";
+  const signBody = method === "POST" ? bodyStr : "";
+  const headers = buildHeaders(signQueryParams, signBody);
 
   const url = queryStr ? `${BASE_URL}${path}?${queryStr}` : `${BASE_URL}${path}`;
 
@@ -65,12 +93,31 @@ async function fetchBitunix(
       signal: controller.signal,
     });
 
-    const json = await res.json();
+    const json = (await res.json()) as {
+      code?: number | string;
+      msg?: string;
+      data?: unknown;
+    };
+
+    // Log every Bitunix response at info level — essential for diagnosing exchange issues
+    logger.info(
+      { path, method, httpStatus: res.status, code: json.code, msg: json.msg },
+      "Bitunix response",
+    );
 
     if (!res.ok) {
       logger.warn(
-        { status: res.status, path, body: json },
-        "Bitunix non-200 response",
+        { status: res.status, path, response: json },
+        "Bitunix non-200 HTTP response",
+      );
+    }
+
+    // Bitunix uses code=0 for success. Anything else is an exchange-level error.
+    const code = typeof json.code === "string" ? parseInt(json.code, 10) : json.code;
+    if (code !== undefined && code !== 0) {
+      logger.warn(
+        { path, code: json.code, msg: json.msg },
+        "Bitunix non-zero response code",
       );
     }
 
@@ -93,14 +140,36 @@ export async function getPositionMode(): Promise<PositionMode> {
     return _positionModeCache.mode;
   }
   try {
+    // Correct endpoint: GET /api/v1/futures/account (data is an array)
+    // Optional: pass marginCoin=USDT to filter by USDT accounts
     const json = (await fetchBitunix(
-      "/api/v1/futures/account/get_account",
+      "/api/v1/futures/account",
       "GET",
       undefined,
-      undefined,
+      { marginCoin: "USDT" },
       3000,
-    )) as { data?: { positionMode?: string } };
-    const raw = json.data?.positionMode;
+    )) as {
+      code?: number | string;
+      msg?: string;
+      data?: Array<Record<string, unknown>>;
+    };
+
+    // Log full shape for diagnostics
+    logger.info(
+      {
+        code: json.code,
+        msg: json.msg,
+        dataIsArray: Array.isArray(json.data),
+        dataLength: Array.isArray(json.data) ? json.data.length : null,
+        firstItemKeys: Array.isArray(json.data) && json.data[0] ? Object.keys(json.data[0]) : null,
+        positionMode: Array.isArray(json.data) ? json.data[0]?.["positionMode"] : null,
+      },
+      "Bitunix account response",
+    );
+
+    // data is an array; positionMode is on the first account object
+    const accountItem = Array.isArray(json.data) ? json.data[0] : undefined;
+    const raw = accountItem?.["positionMode"] as string | undefined;
     const mode: PositionMode =
       raw === "ONE_WAY" ? "ONE_WAY" : raw === "HEDGE" ? "HEDGE" : "UNKNOWN";
     _positionModeCache = { mode, expiresAt: Date.now() + 5 * 60 * 1000 };
@@ -187,22 +256,28 @@ export interface RawPosition {
   positionId?: string;
   symbol?: string;
   side?: string;
-  qty?: string;
-  size?: string;
+  qty?: string;       // Current quantity (base asset)
+  entryValue?: string;
   marginMode?: string;
   positionMode?: string;
-  leverage?: string;
-  avgOpenPrice?: string;
-  markPrice?: string;
+  leverage?: number | string; // integer per Bitunix docs, accept both
+  fee?: string;
+  funding?: string;
+  realizedPNL?: string;
+  margin?: string;
+  unrealizedPNL?: string; // official field name (PNL uppercase)
   liqPrice?: string;
-  unrealisedPnl?: string;
-  unrealizedPNL?: string;
+  marginRate?: string;
+  avgOpenPrice?: string;
+  ctime?: number;
+  mtime?: number;
   [key: string]: unknown;
 }
 
 /**
  * Fetch open/pending positions from Bitunix.
  * Passing symbol filters server-side and is included in the GET signature.
+ * Throws if Bitunix returns a non-zero code (e.g. invalid sign, auth failure).
  */
 export async function getOpenPositions(params?: {
   symbol?: string;
@@ -217,9 +292,52 @@ export async function getOpenPositions(params?: {
     "GET",
     undefined,
     Object.keys(queryParams).length > 0 ? queryParams : undefined,
-  )) as { data?: RawPosition[] };
+  )) as { code?: number | string; msg?: string; data?: unknown };
 
-  return Array.isArray(json.data) ? json.data : [];
+  const code =
+    typeof json.code === "string" ? parseInt(json.code, 10) : json.code;
+  if (code !== undefined && code !== 0) {
+    throw new Error(
+      `Bitunix positions error (code=${json.code}): ${json.msg ?? "unknown error"}`,
+    );
+  }
+
+  // Log the full shape so we can see exactly what Bitunix returns in prod
+  logger.info(
+    {
+      dataType: typeof json.data,
+      isArray: Array.isArray(json.data),
+      isNull: json.data === null,
+      // Log keys if it's an object (not array) to detect nested structures
+      objectKeys: !Array.isArray(json.data) && json.data && typeof json.data === "object"
+        ? Object.keys(json.data as object)
+        : null,
+      count: Array.isArray(json.data) ? (json.data as unknown[]).length : null,
+    },
+    "Bitunix positions data shape",
+  );
+
+  // Bitunix may return positions as a direct array OR wrapped inside a nested object.
+  // Be defensive about both shapes.
+  const data = json.data;
+  if (Array.isArray(data)) {
+    return data as RawPosition[];
+  }
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const nested = data as Record<string, unknown>;
+    // Try common nested field names
+    const inner =
+      nested["list"] ??
+      nested["positions"] ??
+      nested["items"] ??
+      nested["data"] ??
+      nested["resultList"];
+    if (Array.isArray(inner)) {
+      logger.info({ nestedKey: true, count: inner.length }, "Positions found in nested field");
+      return inner as RawPosition[];
+    }
+  }
+  return [];
 }
 
 export async function closeAllPositions(symbol?: string): Promise<unknown> {

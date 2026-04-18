@@ -384,15 +384,16 @@ router.get("/positions", async (req, res) => {
       positionId: p.positionId ?? "",
       symbol: p.symbol ?? "",
       side: p.side ?? "",
-      qty: p.qty ?? p.size ?? "",
-      size: p.qty ?? p.size ?? "",
+      qty: p.qty ?? "",
+      size: p.qty ?? "",
       marginMode: p.marginMode ?? "",
       positionMode: p.positionMode ?? "",
-      leverage: p.leverage ?? "",
+      leverage: p.leverage !== undefined ? String(p.leverage) : "",
       entryPrice: p.avgOpenPrice ?? "",
-      markPrice: p.markPrice ?? "",
       liqPrice: p.liqPrice ?? "",
-      unrealisedPnl: p.unrealisedPnl ?? p.unrealizedPNL ?? "",
+      unrealisedPnl: p.unrealizedPNL ?? "",
+      margin: p.margin ?? "",
+      realizedPNL: p.realizedPNL ?? "",
     }));
 
     res.json({ positions, count: positions.length, positionMode });

@@ -54,10 +54,13 @@ export interface Position {
   positionMode?: string;
   leverage?: string;
   entryPrice?: string;
-  markPrice?: string;
   /** Liquidation price */
   liqPrice?: string;
+  /** Unrealized PnL (maps to Bitunix unrealizedPNL) */
   unrealisedPnl: string;
+  /** Allocated margin amount */
+  margin?: string;
+  realizedPNL?: string;
 }
 
 export interface PositionsResult {
