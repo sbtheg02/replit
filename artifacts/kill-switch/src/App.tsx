@@ -342,7 +342,7 @@ function fmtHHMM(ts: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-function CandleChart({ bars }: { bars: KlineBar[] }) {
+function CandleChart({ bars, displayCount = 10 }: { bars: KlineBar[]; displayCount?: number }) {
   if (bars.length < 3) {
     return (
       <div className="h-28 flex items-center justify-center text-[#333] text-[10px] tracking-widest">
@@ -351,9 +351,8 @@ function CandleChart({ bars }: { bars: KlineBar[] }) {
     );
   }
 
-  const DISPLAY = 10;
   const ha = computeHeikinAshi(bars);
-  const visible = ha.slice(-DISPLAY);
+  const visible = ha.slice(-displayCount);
   const n = visible.length;
 
   const LABEL_H = 13;
@@ -608,8 +607,12 @@ function MainApp() {
   const [chartInterval, setChartInterval] = useState<KlineInterval>("3min");
   const [marginModal, setMarginModal] = useState<MarginModalState | null>(null);
 
-  // ── Chart data
-  const klineBars = useKlines(selectedSymbol, chartInterval, token, 30);
+  // ── Chart data — display count per timeframe; fetch extra for HA warmup
+  const chartDisplayCount =
+    chartInterval === "3min" ? 15 :
+    chartInterval === "1h"   ? 12 :
+    chartInterval === "2h"   ? 10 : 8;
+  const klineBars = useKlines(selectedSymbol, chartInterval, token, chartDisplayCount + 20);
   const countdown1h = use1hCountdown();
 
   // ── Data queries
@@ -1080,7 +1083,7 @@ function MainApp() {
               <span className="flex items-center gap-1 text-[8px] text-[#7a3a3a]"><span className="inline-block w-2 h-1.5 bg-[#dc2626] rounded-sm" />dn</span>
               <span className="flex items-center gap-1 text-[8px] text-[#7a6a00]"><span className="inline-block w-2 h-1.5 bg-yellow-600 rounded-sm" />forming</span>
             </div>
-            <CandleChart bars={klineBars} />
+            <CandleChart bars={klineBars} displayCount={chartDisplayCount} />
           </div>
 
           {/* Close + Margin — only when position open */}
