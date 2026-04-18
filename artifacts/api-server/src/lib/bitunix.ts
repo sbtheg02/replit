@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { logger } from "./logger.js";
 
 const API_KEY = process.env["BITUNIX_API_KEY"];
 const API_SECRET = process.env["BITUNIX_API_SECRET"];
@@ -23,47 +24,76 @@ function buildHeaders(body = ""): Record<string, string> {
   };
 }
 
-async function fetchWithTimeout(
-  url: string,
-  options: RequestInit,
+// Shared async client — reuse connections to fapi.bitunix.com
+let _controller: AbortController | null = null;
+
+async function fetchBitunix(
+  path: string,
+  method: "GET" | "POST",
+  body?: object,
   timeoutMs = 5000,
-): Promise<Response> {
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), timeoutMs);
+): Promise<unknown> {
+  _controller = new AbortController();
+  const timeoutId = setTimeout(() => _controller?.abort(), timeoutMs);
+
+  const bodyStr = body !== undefined ? JSON.stringify(body) : "";
+  const headers = buildHeaders(method === "POST" ? bodyStr : "");
+
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const res = await fetch(`${BASE_URL}${path}`, {
+      method,
+      headers,
+      body: method === "POST" ? bodyStr : undefined,
+      signal: _controller.signal,
+    });
+
+    const json = await res.json();
+
+    if (!res.ok) {
+      logger.warn(
+        { status: res.status, path, body: json },
+        "Bitunix non-200 response",
+      );
+    }
+
+    return json;
   } finally {
-    clearTimeout(id);
+    clearTimeout(timeoutId);
+    _controller = null;
   }
 }
 
-export async function closeAllPositions(): Promise<unknown> {
-  const body = "{}";
-  const headers = buildHeaders(body);
-  const res = await fetchWithTimeout(
-    `${BASE_URL}/api/v1/futures/trade/close_all_position`,
-    { method: "POST", headers, body },
-    5000,
-  );
-  return res.json();
-}
-
 export interface RawPosition {
+  positionId?: string;
   symbol?: string;
   side?: string;
   size?: string;
+  qty?: string;
   avgOpenPrice?: string;
   unrealisedPnl?: string;
   [key: string]: unknown;
 }
 
-export async function getOpenPositions(): Promise<RawPosition[]> {
-  const headers = buildHeaders();
-  const res = await fetchWithTimeout(
-    `${BASE_URL}/api/v1/futures/position/get_pending_positions`,
-    { method: "GET", headers },
-    5000,
+export async function closeAllPositions(symbol?: string): Promise<unknown> {
+  const payload: Record<string, string> = {};
+  if (symbol) payload["symbol"] = symbol;
+  return fetchBitunix(
+    "/api/v1/futures/trade/close_all_position",
+    "POST",
+    payload,
   );
-  const json = (await res.json()) as { data?: RawPosition[] };
+}
+
+export async function flashClosePosition(positionId: string): Promise<unknown> {
+  return fetchBitunix("/api/v1/futures/trade/flash_close_position", "POST", {
+    positionId,
+  });
+}
+
+export async function getOpenPositions(): Promise<RawPosition[]> {
+  const json = (await fetchBitunix(
+    "/api/v1/futures/position/get_pending_positions",
+    "GET",
+  )) as { data?: RawPosition[] };
   return Array.isArray(json.data) ? json.data : [];
 }

@@ -3,9 +3,17 @@ import path from "path";
 
 export interface LogEntry {
   ts: number;
+  action: string;
+  source: string;
+  status: string;
+  exchangeEndpoint?: string;
   remaining?: number;
   durationMs?: number;
   error?: string;
+  verification?: string;
+  positionId?: string;
+  triggerPrice?: number;
+  triggerSymbol?: string;
 }
 
 const LOG_DIR = path.resolve("logs");
@@ -22,6 +30,7 @@ export function logEvent(entry: LogEntry): void {
     ensureLogDir();
     fs.appendFileSync(LOG_FILE, JSON.stringify(entry) + "\n", "utf8");
   } catch {
+    // never let logging crash the hot path
   }
 }
 

@@ -47,8 +47,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
-        "429":
-          description: Cooldown active
+        "409":
+          description: Kill lock active
           content:
             application/json:
               schema:
@@ -80,6 +80,45 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResult"
+  /positions/{positionId}/close:
+    post:
+      operationId: closePosition
+      tags: [killswitch]
+      summary: Flash close a single position
+      description: Closes one specific position by positionId using flash_close_position
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: positionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Position closed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClosePositionResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "409":
+          description: Position lock active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "500":
+          description: Exchange error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
   /logs:
     get:
       operationId: getLogs
@@ -97,6 +136,43 @@ paths:
                 $ref: "#/components/schemas/LogsResult"
         "403":
           description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+  /trigger/close:
+    post:
+      operationId: triggerClose
+      tags: [killswitch]
+      summary: Authenticated external trigger close
+      description: External trigger endpoint to close all positions, authenticated by INTERNAL_TRIGGER_TOKEN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TriggerCloseBody"
+      responses:
+        "200":
+          description: Trigger accepted and executed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KillResult"
+        "400":
+          description: Stale or invalid trigger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "403":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResult"
+        "409":
+          description: Kill lock active
           content:
             application/json:
               schema:
@@ -128,9 +204,24 @@ components:
         - ok
         - remaining
         - durationMs
+    ClosePositionResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        positionId:
+          type: string
+        durationMs:
+          type: number
+      required:
+        - ok
+        - positionId
+        - durationMs
     Position:
       type: object
       properties:
+        positionId:
+          type: string
         symbol:
           type: string
         side:
@@ -142,6 +233,7 @@ components:
         unrealisedPnl:
           type: string
       required:
+        - positionId
         - symbol
         - side
         - size
@@ -164,14 +256,26 @@ components:
       properties:
         ts:
           type: number
+        action:
+          type: string
+        source:
+          type: string
+        status:
+          type: string
+        exchangeEndpoint:
+          type: string
         remaining:
           type: number
         durationMs:
           type: number
         error:
           type: string
+        verification:
+          type: string
       required:
         - ts
+        - action
+        - status
     LogsResult:
       type: object
       properties:
@@ -181,6 +285,20 @@ components:
             $ref: "#/components/schemas/LogEntry"
       required:
         - logs
+    TriggerCloseBody:
+      type: object
+      properties:
+        token:
+          type: string
+        symbol:
+          type: string
+        price:
+          type: number
+        triggeredAt:
+          type: number
+      required:
+        - token
+        - triggeredAt
     ErrorResult:
       type: object
       properties:
